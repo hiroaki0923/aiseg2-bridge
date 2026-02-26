@@ -19,7 +19,8 @@
       "options": {
         "title": "オプション",
         "data": {
-          "scan_interval": "更新間隔（秒, 30〜3600）"
+          "scan_interval": "更新間隔（秒, 30〜3600）",
+          "scan_interval_power": "瞬間電力更新間隔（秒, 5〜300）"
         }
       }
     }

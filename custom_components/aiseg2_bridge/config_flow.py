@@ -7,7 +7,14 @@ from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
 
 from . import AiSeg2Client, AiSeg2Config
-from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DEFAULT_USER, DOMAIN
+from .const import (
+    CONF_SCAN_INTERVAL,
+    CONF_SCAN_INTERVAL_POWER,
+    DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SCAN_INTERVAL_POWER,
+    DEFAULT_USER,
+    DOMAIN,
+)
 
 DATA_SCHEMA = vol.Schema(
     {
@@ -18,7 +25,12 @@ DATA_SCHEMA = vol.Schema(
 )
 
 OPTIONS_SCHEMA = vol.Schema(
-    {vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(int, vol.Range(min=30, max=3600))}
+    {
+        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(int, vol.Range(min=30, max=3600)),
+        vol.Optional(CONF_SCAN_INTERVAL_POWER, default=DEFAULT_SCAN_INTERVAL_POWER): vol.All(
+            int, vol.Range(min=5, max=300)
+        ),
+    }
 )
 
 

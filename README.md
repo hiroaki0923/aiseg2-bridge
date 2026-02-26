@@ -8,6 +8,7 @@ AiSEG2（Panasonic製エネルギーモニター）とHome Assistantを接続す
 - Home Assistantネイティブ統合（MQTT不要）
 - 総量データ（使用量/購入量/売電量/発電量）の取得
 - 回路別の電力使用量（kWh）の取得
+- 瞬間電力（発電/使用、kW）のリアルタイム取得
 - エラー時の自動リトライとロバストな実行
 - Home Assistantのエネルギーダッシュボード対応
 
@@ -45,19 +46,25 @@ AiSEG2（Panasonic製エネルギーモニター）とHome Assistantを接続す
 ### オプション設定
 
 統合の設定後、「オプション」から以下を変更できます：
-- **スキャン間隔**: データ取得間隔（秒）、デフォルト: 300秒（5分）
+- **スキャン間隔**: 電力量（kWh）データの取得間隔（秒）、デフォルト: 300秒（5分）
+- **瞬間電力スキャン間隔**: 瞬間電力（kW）データの取得間隔（秒）、デフォルト: 30秒
 
 ## Home Assistant での表示
 
 統合により、以下のセンサーが自動的に作成されます：
 
+**電力量センサー（kWh、日次リセット）**
 - **Total Energy Today** - 本日の総使用量
-- **Purchased Energy Today** - 本日の購入電力量  
+- **Purchased Energy Today** - 本日の購入電力量
 - **Sold Energy Today** - 本日の売電量
 - **Generated Energy Today** - 本日の発電量
 - **回路名** - 各回路の使用量（回路設定に応じて）
 
-全てのセンサーは `device_class: energy` で、Home Assistantのエネルギーダッシュボードで使用できます。
+全ての電力量センサーは `device_class: energy` で、Home Assistantのエネルギーダッシュボードで使用できます。
+
+**瞬間電力センサー（kW、リアルタイム）**
+- **Power Generation Now** - 現在の発電電力
+- **Power Usage Now** - 現在の使用電力
 
 ## 開発者向け情報
 

@@ -19,7 +19,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from lxml import html
 
-from .const import DOMAIN
+from .const import DEFAULT_SCAN_INTERVAL_POWER, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,6 +138,26 @@ class AiSeg2Client:
                 if (await self._get_html_texts("/page/graph/51111", '//span[@id="val_kwh"]/text()'))
                 else None
             ),
+        }
+
+    async def fetch_instant_power(self) -> Dict[str, Optional[float]]:
+        """Fetch instant power values (kW) via AJAX endpoint."""
+        await self._ensure_client()
+        r = await self._client.post("/data/electricflow/111/update", content=b"")
+        r.raise_for_status()
+        data = r.json()
+
+        def _kw(val) -> Optional[float]:
+            if val is None or val == "-":
+                return None
+            try:
+                return float(val)
+            except (ValueError, TypeError):
+                return None
+
+        return {
+            "gen_kw": _kw(data.get("g_capacity")),
+            "use_kw": _kw(data.get("u_capacity")),
         }
 
     async def fetch_circuit_catalog(self) -> List[Dict[str, str]]:
@@ -294,6 +314,39 @@ class AiSeg2DataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Unexpected error: {err}") from err
 
 
+class AiSeg2PowerUpdateCoordinator(DataUpdateCoordinator):
+    """Coordinator for instant power values (high frequency)."""
+
+    def __init__(self, hass: HomeAssistant, client: AiSeg2Client, scan_interval: int) -> None:
+        self.client = client
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_power",
+            update_interval=timedelta(seconds=scan_interval),
+        )
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        try:
+            return await self.client.fetch_instant_power()
+        except httpx.TimeoutException:
+            _LOGGER.error("Timeout connecting to AiSEG2 %s", self.client._cfg.host)
+            raise UpdateFailed("Connection timeout")
+        except httpx.ConnectError:
+            _LOGGER.error("Cannot connect to AiSEG2 %s (check network/IP address)", self.client._cfg.host)
+            raise UpdateFailed("Connection failed")
+        except httpx.HTTPStatusError as err:
+            if err.response.status_code == 401:
+                _LOGGER.error("Authentication failed for AiSEG2 %s (check username/password)", self.client._cfg.host)
+                raise UpdateFailed("Authentication failed")
+            else:
+                _LOGGER.error("HTTP error %d from AiSEG2 %s", err.response.status_code, self.client._cfg.host)
+                raise UpdateFailed(f"HTTP error {err.response.status_code}")
+        except Exception as err:
+            _LOGGER.error("Unexpected error communicating with AiSEG2 %s: %s", self.client._cfg.host, err)
+            raise UpdateFailed(f"Unexpected error: {err}") from err
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AiSEG2 from a config entry."""
     config = AiSeg2Config(
@@ -330,19 +383,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.error("Unexpected error connecting to AiSEG2 %s: %s", config.host, ex)
         raise ConfigEntryNotReady(f"Cannot connect to AiSEG2: {ex}") from ex
 
-    # Create the data update coordinator
+    # Create the data update coordinator (kWh, low frequency)
     coordinator = AiSeg2DataUpdateCoordinator(
         hass,
         client,
         entry.options.get("scan_interval", 300),
     )
 
+    # Create the power update coordinator (instant kW, high frequency)
+    power_coordinator = AiSeg2PowerUpdateCoordinator(
+        hass,
+        client,
+        entry.options.get("scan_interval_power", DEFAULT_SCAN_INTERVAL_POWER),
+    )
+
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
+    await power_coordinator.async_config_entry_first_refresh()
 
-    # Store coordinator
+    # Store coordinators
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    hass.data[DOMAIN][f"{entry.entry_id}_power"] = power_coordinator
 
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -359,9 +421,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     if unload_ok:
-        # Get coordinator
         coordinator = hass.data[DOMAIN].pop(entry.entry_id)
-        # Close the client
+        hass.data[DOMAIN].pop(f"{entry.entry_id}_power", None)
         await coordinator.client.close()
 
     return unload_ok

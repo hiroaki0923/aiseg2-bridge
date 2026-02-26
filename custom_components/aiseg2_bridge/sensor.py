@@ -5,7 +5,7 @@ from typing import Optional
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -21,8 +21,15 @@ TOTAL_KEYS = [
 ]
 
 
+POWER_KEYS = [
+    ("gen_kw", "Power Generation Now"),
+    ("use_kw", "Power Usage Now"),
+]
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
+    power_coordinator = hass.data[DOMAIN][f"{entry.entry_id}_power"]
     host = entry.data["host"]
 
     ents = []
@@ -35,6 +42,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         circuits = coordinator.data.get("circuits", {})
         for cid, cdata in circuits.items():
             ents.append(CircuitEnergySensor(coordinator, entry, host, cid, cdata["name"]))
+
+    # 瞬間電力系
+    for key, name in POWER_KEYS:
+        ents.append(InstantPowerSensor(power_coordinator, entry, host, key, name))
 
     async_add_entities(ents)
 
@@ -100,3 +111,35 @@ class CircuitEnergySensor(_Base):
         if circuit_data:
             return float(circuit_data.get("kwh", 0))
         return None
+
+
+class InstantPowerSensor(CoordinatorEntity, SensorEntity):
+    _attr_device_class = "power"
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_state_class = "measurement"
+    _attr_has_entity_name = True
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator, entry: ConfigEntry, host: str, key: str, disp_name: str):
+        super().__init__(coordinator)
+        self._host = host
+        self._entry = entry
+        self._key = key
+        self._attr_name = disp_name
+        self._attr_unique_id = f"{DOMAIN}-{host}-{key}"
+        self.entity_id = f"sensor.aiseg2_bridge_{key}"
+
+    @property
+    def device_info(self):
+        return {
+            "identifiers": {(DOMAIN, f"{DOMAIN}-{self._host}")},
+            "name": f"AiSEG2 ({self._host})",
+            "manufacturer": "Panasonic",
+            "model": "AiSEG2",
+        }
+
+    @property
+    def native_value(self) -> Optional[float]:
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.get(self._key)

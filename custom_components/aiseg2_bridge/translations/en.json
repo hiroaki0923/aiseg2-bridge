@@ -19,7 +19,8 @@
       "options": {
         "title": "Options",
         "data": {
-          "scan_interval": "Update interval (sec, 30–3600)"
+          "scan_interval": "Update interval (sec, 30–3600)",
+          "scan_interval_power": "Instant power update interval (sec, 5–300)"
         }
       }
     }
