@@ -208,3 +208,6 @@ __marimo__/
 
 CLAUDE.md
 *.backup-*
+
+# テスト用の仮想環境 (README の「テスト」を参照)
+.venv-test/

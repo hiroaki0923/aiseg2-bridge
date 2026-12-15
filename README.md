@@ -13,7 +13,7 @@ AiSEG2（Panasonic製エネルギーモニター）とHome Assistantを接続す
 
 ## 必要要件
 
-- Home Assistant 2024.1.0以降
+- Home Assistant 2025.8.0以降
 - AiSEG2へのネットワークアクセス
 
 ## インストール
@@ -46,6 +46,21 @@ AiSEG2（Panasonic製エネルギーモニター）とHome Assistantを接続す
 
 統合の設定後、「オプション」から以下を変更できます：
 - **スキャン間隔**: データ取得間隔（秒）、デフォルト: 300秒（5分）
+
+保存すると統合が自動的に再読み込みされ、新しい間隔で取得を始めます。
+
+### 接続先やパスワードの変更
+
+AiSEG2のIPアドレスやパスワードが変わったときは、統合のメニューから「再設定」を選んで入力し直します。
+センサーのエンティティIDと履歴はそのまま引き継がれ、エネルギーダッシュボードの設定も変える必要はありません。
+
+AiSEG2がパスワードを受け付けなくなった場合は、Home Assistantが再認証を求める通知を出します。
+
+### 0.4.x 以前からの更新
+
+0.5.0 では、エンティティとデバイスの内部ID（unique ID）を、IPアドレスから作る方式から設定エントリーのIDから作る方式に変えました。
+更新後の最初の起動で自動的に移行され、エンティティIDと履歴は変わりません。
+移行後に 0.4.x 以前へ戻すと、設定エントリーが読み込めなくなります。戻すときは、更新前に取った Home Assistant のバックアップから復元してください。
 
 ## Home Assistant での表示
 
@@ -81,6 +96,17 @@ AiSEG2（Panasonic製エネルギーモニター）とHome Assistantを接続す
 
 # または直接修正スクリプトを実行
 ./lint-fix.sh
+```
+
+### テスト
+
+テストは [pytest-homeassistant-custom-component](https://github.com/MatthewFlamm/pytest-homeassistant-custom-component) で
+本物の Home Assistant を動かし、AiSEG2 は respx で作った偽物（Digest 認証つき）を相手にします。Python 3.14 が必要です。
+
+```bash
+python3.14 -m venv .venv-test
+.venv-test/bin/pip install -r requirements_test.txt
+.venv-test/bin/pytest
 ```
 
 ### 推奨開発ツール

@@ -5,18 +5,42 @@
         "title": "Connect to AiSEG2",
         "data": {
           "host": "Host/IP",
-          "user": "Username",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the AiSEG2 connection",
+        "description": "Change the address or the credentials. The sensors and their history are kept.",
+        "data": {
+          "host": "Host/IP",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to AiSEG2 again",
+        "description": "AiSEG2 at {host} rejected the username or password.",
+        "data": {
+          "username": "Username",
           "password": "Password"
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect. Check host/credentials."
+      "cannot_connect": "Failed to connect. Check the host and the network.",
+      "invalid_auth": "Wrong username or password.",
+      "unknown": "Unexpected error. See the log for details."
+    },
+    "abort": {
+      "already_configured": "This AiSEG2 is already configured.",
+      "reconfigure_successful": "The connection was updated.",
+      "reauth_successful": "Signed in again."
     }
   },
   "options": {
     "step": {
-      "options": {
+      "init": {
         "title": "Options",
         "data": {
           "scan_interval": "Update interval (sec, 30–3600)"
