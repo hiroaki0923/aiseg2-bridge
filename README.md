@@ -91,26 +91,21 @@ AiSEG2のアドレス、ユーザー名、パスワード、回路名は伏せ�
 
 ## 開発者向け情報
 
-### 開発環境セットアップ
+### lint と書式
+
+[ruff](https://docs.astral.sh/ruff/) を使います。設定は `pyproject.toml` にあります。
 
 ```bash
-# Git hooks をセットアップ (コード品質チェック)
-./setup-hooks.sh
+ruff check .            # lint（--fix で直せるものは直す）
+ruff format .           # 書式を整える
+```
 
-# 手動でコードチェックを実行
-./lint-check.sh
+ruff を入れていなければ、`uvx ruff check .` のように [uv](https://docs.astral.sh/uv/) 経由でも動きます。
 
-# 自動修正付きでチェック実行
-./lint-check.sh --fix
+コミットの前に自動で確かめるには、一度だけ次を実行します。
 
-# 特定のファイルのみチェック
-./lint-check.sh custom_components/aiseg2_bridge/__init__.py
-
-# 特定のファイルのみ自動修正
-./lint-check.sh --fix custom_components/aiseg2_bridge/__init__.py
-
-# または直接修正スクリプトを実行
-./lint-fix.sh
+```bash
+git config core.hooksPath .githooks
 ```
 
 ### テスト
@@ -124,35 +119,7 @@ python3.14 -m venv .venv-test
 .venv-test/bin/pytest
 ```
 
-### 推奨開発ツール
-
-```bash
-# コード品質チェック用
-pip install flake8 pylint mypy
-
-# 自動コード整形用
-pip install autopep8 black isort
-
-# JSON検証のため
-brew install jq  # macOS
-# または
-apt-get install jq  # Linux
-```
-
-### コードチェック・修正機能
-
-#### チェック内容
-- Python構文エラーチェック
-- flake8による品質チェック
-- Home Assistant固有パターンの検証
-- manifest.json妥当性検証
-
-#### 自動修正機能
-- **autopep8**: PEP8準拠の自動整形
-- **black**: 統一されたコードスタイル適用
-- **isort**: import文の自動ソート
-- **手動修正**: 空白、改行、基本的なスタイル問題
-- **バックアップ**: 修正前の自動バックアップ作成
+プルリクエストでは GitHub Actions が lint とテストを走らせます。リリースの手順は [.github/workflows/README.md](.github/workflows/README.md) にあります。
 
 ## 動作の仕組み
 

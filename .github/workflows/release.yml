@@ -1,93 +1,52 @@
-name: Release HACS Integration
+name: Release
 
 on:
   push:
     tags:
-      - 'v*'
-  workflow_dispatch:
+      - "v*"
 
 jobs:
-  validate-hacs:
+  validate:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - uses: actions/checkout@v7
 
+      - name: Check that the tag matches manifest.json
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("custom_components/aiseg2_bridge/manifest.json"))["version"])')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in manifest.json. Bump the version in a pull request first."
+            exit 1
+          fi
+
+      # brands: カスタム統合は home-assistant/brands に登録しないので外す
+      # (アイコンは custom_components/aiseg2_bridge/brand/ にあり、Home Assistant 2026 以降はそこから表示する)
       - name: HACS validation
         uses: hacs/action@main
         with:
-          category: "integration"
+          category: integration
+          ignore: brands
 
-  create-release:
-    needs: validate-hacs
-    if: always()  # Run even if HACS validation fails
+  release:
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v3
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Generate changelog
-        id: changelog
-        run: |
-          # Get the previous tag
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          
-          if [ -z "$PREV_TAG" ]; then
-            echo "No previous tag found, including all commits"
-            CHANGELOG=$(git log --pretty=format:"- %s" --reverse)
-          else
-            echo "Previous tag: $PREV_TAG"
-            CHANGELOG=$(git log --pretty=format:"- %s" ${PREV_TAG}..HEAD --reverse)
-          fi
-          
-          # Store in GitHub environment file with proper escaping
-          echo "CHANGELOG<<EOF" >> $GITHUB_ENV
-          echo "$CHANGELOG" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ github.ref_name }}
           name: Release ${{ github.ref_name }}
+          generate_release_notes: true
           body: |
-            ## Home Assistant Custom Component
-            
-            This release is available as a Home Assistant Custom Component:
-            
-            ### Installation via HACS (Custom Repository)
-            1. Add this repository to HACS as a custom repository: `https://github.com/hiroaki0923/aiseg2-bridge`
-            2. Category: Integration
-            3. Install "AiSEG2 Bridge" integration
-            4. Restart Home Assistant
-            5. Add the integration via Settings → Devices & Services
-            
-            ### Manual Installation
-            1. Download the latest release
-            2. Extract `custom_components/aiseg2_bridge` to your Home Assistant `custom_components` directory
-            3. Restart Home Assistant
-            4. Add the integration via Settings → Devices & Services
-            
-            ### HACS Validation Status
-            - ✅ Repository metadata, topics, and manifest validation passed
-            - ℹ️  Brands validation skipped (expected for custom integrations)
-            - 📋 This integration is ready for use as a custom component
-            
-            ## Changes
-            
-            ${{ env.CHANGELOG }}
-            
-            ## Documentation
-            
-            See the [README](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) for installation and usage instructions.
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            ## Installation
+
+            ### HACS (custom repository)
+            1. Add `https://github.com/${{ github.repository }}` to HACS as a custom repository, category "Integration"
+            2. Install "AiSEG2 Bridge" and restart Home Assistant
+            3. Add the integration in Settings → Devices & services
+
+            ### Manual
+            1. Copy `custom_components/aiseg2_bridge` into the `custom_components` directory of Home Assistant
+            2. Restart Home Assistant and add the integration in Settings → Devices & services
+
+            See the [README](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) for details.

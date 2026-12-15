@@ -36,9 +36,7 @@ TOTAL_PAGES = {
 def kwh_page(value: str) -> str:
     """Return a graph page like AiSEG2's: the first val_kwh span is the energy, a second one follows."""
     return (
-        '<html><body><div><span id="val_kwh">'
-        f"{value}"
-        '</span></div><div><span id="val_kwh">99</span></div></body></html>'
+        f'<html><body><div><span id="val_kwh">{value}</span></div><div><span id="val_kwh">99</span></div></body></html>'
     )
 
 
