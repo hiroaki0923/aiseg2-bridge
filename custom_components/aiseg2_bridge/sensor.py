@@ -1,102 +1,91 @@
+"""Energy sensors for AiSEG2."""
+
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import datetime
 
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import CONF_HOST, UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .api import Circuit
+from .const import DOMAIN, JST
+from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator
 
-JST = timezone(timedelta(hours=9))
-
-TOTAL_KEYS = [
-    ("total_use_kwh", "Total Energy Today"),
-    ("buy_kwh", "Purchased Energy Today"),
-    ("sell_kwh", "Sold Energy Today"),
-    ("gen_kwh", "Generated Energy Today"),
-]
+# 合計値のキー。名前は translations の entity.sensor.<translation_key> にある
+TOTAL_KEYS = ["total_use_kwh", "buy_kwh", "sell_kwh", "gen_kwh"]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    host = entry.data["host"]
-
-    ents = []
-    # 合計系
-    for key, name in TOTAL_KEYS:
-        ents.append(TotalEnergySensor(coordinator, entry, host, key, name))
-
-    # 回路系
-    if coordinator.data:
-        circuits = coordinator.data.get("circuits", {})
-        for cid, cdata in circuits.items():
-            ents.append(CircuitEnergySensor(coordinator, entry, host, cid, cdata["name"]))
-
-    async_add_entities(ents)
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: AiSeg2ConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Create a sensor for each total and each circuit."""
+    coordinator = entry.runtime_data
+    entities: list[SensorEntity] = [TotalEnergySensor(coordinator, key) for key in TOTAL_KEYS]
+    entities.extend(CircuitEnergySensor(coordinator, circuit) for circuit in coordinator.circuits)
+    async_add_entities(entities)
 
 
-class _Base(CoordinatorEntity, SensorEntity):
-    _attr_device_class = "energy"
+class AiSeg2EnergySensor(CoordinatorEntity[AiSeg2Coordinator], SensorEntity):
+    """Today's energy, reset by AiSEG2 at midnight JST."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-    _attr_state_class = "total"  # デイリーでリセットされる累積
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator, entry: ConfigEntry, host: str):
+    def __init__(self, coordinator: AiSeg2Coordinator, key: str) -> None:
+        """Initialize the sensor."""
         super().__init__(coordinator)
-        self._host = host
-        self._entry = entry
-
-    @property
-    def device_info(self):
-        return {
-            "identifiers": {(DOMAIN, f"{DOMAIN}-{self._host}")},
-            "name": f"AiSEG2 ({self._host})",
-            "manufacturer": "Panasonic",
-            "model": "AiSEG2",
-        }
+        entry = coordinator.config_entry
+        host = entry.data[CONF_HOST]
+        self._attr_unique_id = f"{entry.entry_id}-{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=f"AiSEG2 ({host})",
+            manufacturer="Panasonic",
+            model="AiSEG2",
+            configuration_url=f"http://{host}",
+        )
 
     @property
     def last_reset(self) -> datetime:
-        now = datetime.now(JST)
-        return now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=JST)
+        """Return midnight JST of today, when AiSEG2 starts counting again."""
+        return datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-class TotalEnergySensor(_Base):
-    def __init__(self, coordinator, entry: ConfigEntry, host: str, key: str, disp_name: str):
-        super().__init__(coordinator, entry, host)
+class TotalEnergySensor(AiSeg2EnergySensor):
+    """Today's usage, purchase, sale or generation."""
+
+    def __init__(self, coordinator: AiSeg2Coordinator, key: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, key)
         self._key = key
-        self._attr_name = disp_name
-        self._attr_unique_id = f"{DOMAIN}-{host}-{key}"
-        # Set explicit entity_id (use underscore format of key)
-        self.entity_id = f"sensor.aiseg2_bridge_{key.replace('_kwh', '')}"
+        self._attr_translation_key = key.removesuffix("_kwh")
+        self.entity_id = f"sensor.{DOMAIN}_{key.removesuffix('_kwh')}"
 
     @property
-    def native_value(self) -> Optional[float]:
-        totals = self.coordinator.data.get("totals", {})
-        v = totals.get(self._key)
-        return float(v) if v is not None else None
+    def native_value(self) -> float | None:
+        """Return today's total in kWh."""
+        return self.coordinator.data.totals.get(self._key)
 
 
-class CircuitEnergySensor(_Base):
-    def __init__(self, coordinator, entry: ConfigEntry, host: str, cid: str, cname: str):
-        super().__init__(coordinator, entry, host)
-        self._cid = str(cid)
-        self._cname = cname
-        self._attr_name = cname
-        self._attr_unique_id = f"{DOMAIN}-{host}-c{self._cid}"
-        # Set explicit entity_id
-        self.entity_id = f"sensor.aiseg2_bridge_c{self._cid}"
+class CircuitEnergySensor(AiSeg2EnergySensor):
+    """Today's consumption of one circuit."""
+
+    def __init__(self, coordinator: AiSeg2Coordinator, circuit: Circuit) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, f"c{circuit.id}")
+        self._circuit_id = circuit.id
+        self._attr_name = circuit.name
+        self.entity_id = f"sensor.{DOMAIN}_c{circuit.id}"
 
     @property
-    def native_value(self) -> Optional[float]:
-        if not self.coordinator.data:
-            return None
-        circuits = self.coordinator.data.get("circuits", {})
-        circuit_data = circuits.get(self._cid)
-        if circuit_data:
-            return float(circuit_data.get("kwh", 0))
-        return None
+    def native_value(self) -> float | None:
+        """Return the circuit's consumption today in kWh, or None if it could not be read this time."""
+        return self.coordinator.data.circuits.get(self._circuit_id)

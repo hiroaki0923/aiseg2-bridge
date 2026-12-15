@@ -5,22 +5,62 @@
         "title": "AiSEG2 への接続",
         "data": {
           "host": "AiSEG2 の IP またはホスト名",
-          "user": "ユーザー名",
+          "username": "ユーザー名",
+          "password": "パスワード"
+        }
+      },
+      "reconfigure": {
+        "title": "AiSEG2 の接続先を変更",
+        "description": "アドレスや認証情報を変更します。センサーとその履歴はそのまま残ります。",
+        "data": {
+          "host": "AiSEG2 の IP またはホスト名",
+          "username": "ユーザー名",
+          "password": "パスワード"
+        }
+      },
+      "reauth_confirm": {
+        "title": "AiSEG2 に再ログイン",
+        "description": "{host} の AiSEG2 がユーザー名またはパスワードを受け付けませんでした。",
+        "data": {
+          "username": "ユーザー名",
           "password": "パスワード"
         }
       }
     },
     "error": {
-      "cannot_connect": "接続できません。ホスト/認証情報を確認してください。"
+      "cannot_connect": "接続できません。ホストとネットワークを確認してください。",
+      "invalid_auth": "ユーザー名またはパスワードが違います。",
+      "unknown": "予期しないエラーです。ログを確認してください。"
+    },
+    "abort": {
+      "already_configured": "この AiSEG2 はすでに設定されています。",
+      "reconfigure_successful": "接続先を更新しました。",
+      "reauth_successful": "再ログインしました。"
     }
   },
   "options": {
     "step": {
-      "options": {
+      "init": {
         "title": "オプション",
         "data": {
           "scan_interval": "更新間隔（秒, 30〜3600）"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "total_use": {
+        "name": "本日の使用電力量"
+      },
+      "buy": {
+        "name": "本日の購入電力量"
+      },
+      "sell": {
+        "name": "本日の売電量"
+      },
+      "gen": {
+        "name": "本日の発電量"
       }
     }
   }

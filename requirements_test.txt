@@ -1,0 +1,4 @@
+# Home Assistant のテスト環境。バージョンは https://pypi.org/project/pytest-homeassistant-custom-component/ で
+# 対応する Home Assistant のバージョンを確認して合わせる。Python 3.14 が必要。
+pytest-homeassistant-custom-component==0.13.375
+lxml>=5.2.0
