@@ -51,22 +51,23 @@ async def async_migrate_entry(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> 
         return False
 
     if entry.version == 1:
-        old_prefix = f"{DOMAIN}-"
+        # 旧形式は "aiseg2_bridge-<host>-<key>"。決まった頭の部分だけを外して "<entry_id>-<key>" にする。
+        # key には "-" を含むものもある (フォーク版が作る "c12-power" など) ので、末尾で切ってはいけない
+        old_device_id = f"{DOMAIN}-{entry.data[CONF_HOST]}"
+        old_prefix = f"{old_device_id}-"
 
         @callback
         def _migrate_unique_id(entity_entry: er.RegistryEntry) -> dict[str, str] | None:
-            # 旧形式は "aiseg2_bridge-<host>-<key>"。key ("total_use_kwh", "c12" など) は "-" を含まない
             if not entity_entry.unique_id.startswith(old_prefix):
                 return None
-            key = entity_entry.unique_id.rsplit("-", 1)[1]
-            return {"new_unique_id": f"{entry.entry_id}-{key}"}
+            return {"new_unique_id": f"{entry.entry_id}-{entity_entry.unique_id.removeprefix(old_prefix)}"}
 
         await er.async_migrate_entries(hass, entry.entry_id, _migrate_unique_id)
 
+        # 本体のデバイスだけを移す。フォーク版が作った別のデバイス (シャッターなど) は触らない
         device_registry = dr.async_get(hass)
-        for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
-            if any(domain == DOMAIN and ident.startswith(old_prefix) for domain, ident in device.identifiers):
-                device_registry.async_update_device(device.id, new_identifiers={(DOMAIN, entry.entry_id)})
+        if device := device_registry.async_get_device(identifiers={(DOMAIN, old_device_id)}):
+            device_registry.async_update_device(device.id, new_identifiers={(DOMAIN, entry.entry_id)})
 
         hass.config_entries.async_update_entry(entry, version=2, minor_version=1)
         _LOGGER.debug("Migrated config entry %s to version 2", entry.entry_id)

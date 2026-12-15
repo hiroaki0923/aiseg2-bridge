@@ -149,6 +149,46 @@ async def test_migration_keeps_entity_ids(hass: HomeAssistant, aiseg2: FakeAiSeg
     assert len(dr.async_entries_for_config_entry(device_registry, entry.entry_id)) == 1
 
 
+async def test_migration_from_fork_ids(hass: HomeAssistant, aiseg2: FakeAiSeg2) -> None:
+    """Forks add keys with "-" and devices of their own. Migration must keep them distinct and leave them alone."""
+    entry = MockConfigEntry(domain=DOMAIN, title=f"AiSEG2 ({HOST})", data=ENTRY_DATA, version=1, entry_id="01OLD")
+    entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    main_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{DOMAIN}-{HOST}")}
+    )
+    # 部屋の温度センサーなどを別のデバイスとして作るフォーク版の形
+    sensor_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, f"{DOMAIN}-sensor-node1")},
+        via_device_id=main_device.id,
+    )
+    entity_registry = er.async_get(hass)
+    old_keys = [
+        "buy_kwh",
+        "c8",
+        "c8-power",  # 回路ごとの電力 (フォーク版)
+        "c9-power",
+        "node1-temperature",  # 部屋の温度 (フォーク版)
+        "node2-temperature",
+        "gen_kw",  # 瞬時電力 (閉じた PR #3)
+    ]
+    for key in old_keys:
+        entity_registry.async_get_or_create(
+            "sensor", DOMAIN, f"{DOMAIN}-{HOST}-{key}", config_entry=entry, suggested_object_id=f"old_{key}"
+        )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == 2
+    for key in old_keys:
+        assert entity_registry.async_get_entity_id("sensor", DOMAIN, f"01OLD-{key}") is not None, key
+    assert device_registry.async_get(main_device.id).identifiers == {(DOMAIN, "01OLD")}
+    assert device_registry.async_get(sensor_device.id).identifiers == {(DOMAIN, f"{DOMAIN}-sensor-node1")}
+    assert device_registry.async_get(sensor_device.id).via_device_id == main_device.id
+
+
 async def test_options_change_reloads(hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry) -> None:
     """Saving options used to unload the sensors and fail to set them up again."""
     await _setup(hass, config_entry)
