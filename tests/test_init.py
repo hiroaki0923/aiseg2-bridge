@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.aiseg2_bridge.const import CONF_SCAN_INTERVAL, DOMAIN
+from custom_components.aiseg2_bridge.const import CONF_POWER_SCAN_INTERVAL, CONF_SCAN_INTERVAL, DOMAIN
 
 from .conftest import ENTRY_DATA, HOST, FakeAiSeg2
 
@@ -28,6 +28,12 @@ EXPECTED_ENTITIES = {
     "sensor.aiseg2_bridge_c8": "1.5",
     "sensor.aiseg2_bridge_c9": "0.25",
 }
+POWER_ENTITIES = {
+    "sensor.aiseg2_bridge_use_kw",
+    "sensor.aiseg2_bridge_gen_kw",
+    "sensor.aiseg2_bridge_c8_power",
+    "sensor.aiseg2_bridge_c9_power",
+}
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -37,7 +43,7 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 
 
 async def _poll(hass: HomeAssistant, freezer: FrozenDateTimeFactory, entry: MockConfigEntry) -> None:
-    freezer.tick(entry.runtime_data.update_interval)
+    freezer.tick(entry.runtime_data.energy.update_interval)
     async_fire_time_changed(hass)
     # 定期更新はバックグラウンドタスクで走り、リトライの間に一度手放すので、それも待つ
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -142,7 +148,7 @@ async def test_migration_keeps_entity_ids(hass: HomeAssistant, aiseg2: FakeAiSeg
     assert entity_registry.async_get_entity_id("sensor", DOMAIN, "01OLD-buy_kwh") == "sensor.aiseg2_bridge_buy"
     assert entity_registry.async_get_entity_id("sensor", DOMAIN, "01OLD-c8") == "sensor.aiseg2_bridge_c8"
     entity_ids = {e.entity_id for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)}
-    assert entity_ids == set(EXPECTED_ENTITIES)  # "_2" 付きの重複ができていない
+    assert entity_ids == set(EXPECTED_ENTITIES) | POWER_ENTITIES  # "_2" 付きの重複ができていない
     assert hass.states.get("sensor.aiseg2_bridge_buy").state == "7.25"
     migrated = device_registry.async_get(device.id)
     assert migrated.identifiers == {(DOMAIN, entry.entry_id)}
@@ -195,13 +201,16 @@ async def test_options_change_reloads(hass: HomeAssistant, aiseg2: FakeAiSeg2, c
 
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
     assert result["step_id"] == "init"
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 60})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_SCAN_INTERVAL: 60, CONF_POWER_SCAN_INTERVAL: 15}
+    )
     await hass.async_block_till_done()
 
     assert result["type"] == "create_entry"
-    assert config_entry.options == {CONF_SCAN_INTERVAL: 60}
+    assert config_entry.options == {CONF_SCAN_INTERVAL: 60, CONF_POWER_SCAN_INTERVAL: 15}
     assert config_entry.state is ConfigEntryState.LOADED
-    assert config_entry.runtime_data.update_interval == timedelta(seconds=60)
+    assert config_entry.runtime_data.energy.update_interval == timedelta(seconds=60)
+    assert config_entry.runtime_data.power.update_interval == timedelta(seconds=15)
     assert hass.states.get("sensor.aiseg2_bridge_buy").state == "7.25"
 
 
@@ -213,6 +222,25 @@ async def test_options_reject_out_of_range(
 
     with pytest.raises(InvalidData):
         await hass.config_entries.options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 5})
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_SCAN_INTERVAL: 300, CONF_POWER_SCAN_INTERVAL: 5}
+        )
+
+
+async def test_options_keep_power_interval_default_for_old_entries(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry
+) -> None:
+    """Entries saved before the power interval existed have only scan_interval; the form fills in the default."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(config_entry, options={CONF_SCAN_INTERVAL: 300})
+    await _setup(hass, config_entry)
+
+    assert config_entry.runtime_data.power.update_interval == timedelta(seconds=30)
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 300})
+
+    assert config_entry.options == {CONF_SCAN_INTERVAL: 300, CONF_POWER_SCAN_INTERVAL: 30}
 
 
 async def test_missing_total_makes_sensors_unavailable(

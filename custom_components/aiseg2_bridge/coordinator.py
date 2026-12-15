@@ -14,16 +14,23 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import AiSeg2AuthError, AiSeg2Client, AiSeg2Error, Circuit
-from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .api import AiSeg2AuthError, AiSeg2Client, AiSeg2Error, Circuit, PowerFlow, match_circuit_power
+from .const import (
+    CONF_POWER_SCAN_INTERVAL,
+    CONF_SCAN_INTERVAL,
+    DEFAULT_POWER_SCAN_INTERVAL,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 TOTAL_ATTEMPTS = 3
 CIRCUIT_ATTEMPTS = 2
+POWER_ATTEMPTS = 2
 RETRY_DELAY = 2.0
 
-type AiSeg2ConfigEntry = ConfigEntry[AiSeg2Coordinator]
+type AiSeg2ConfigEntry = ConfigEntry[AiSeg2RuntimeData]
 
 
 @dataclass
@@ -33,6 +40,15 @@ class AiSeg2Data:
     totals: dict[str, float]
     # 回路 ID → kWh。取れなかった回路は含めない (0 を入れると実際の値と区別できない)
     circuits: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class AiSeg2PowerData:
+    """Power now: the whole house in kW and each circuit in W."""
+
+    flow: PowerFlow
+    # 回路 ID → W。回路ごとのページで見つからない、または同じ名前の回路と区別できないものは None
+    circuits: dict[str, float | None] = field(default_factory=dict)
 
 
 async def _with_retry[T](fetch: Callable[[], Awaitable[T]], attempts: int, delay: float) -> T:
@@ -99,3 +115,49 @@ class AiSeg2Coordinator(DataUpdateCoordinator[AiSeg2Data]):
             except AiSeg2Error as err:
                 _LOGGER.warning("Skipping circuit %s (%s) this time: %s", circuit.id, circuit.name, err)
         return data
+
+
+class AiSeg2PowerCoordinator(DataUpdateCoordinator[AiSeg2PowerData]):
+    """Polls AiSEG2 for the power now, more often than the energy totals.
+
+    It is separate from the energy coordinator, so a failure here never makes the energy sensors unavailable.
+    """
+
+    config_entry: AiSeg2ConfigEntry
+
+    def __init__(
+        self, hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client, circuits: list[Circuit]
+    ) -> None:
+        """Initialize the coordinator with the circuit list the energy coordinator has read."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} power",
+            update_interval=timedelta(seconds=entry.options.get(CONF_POWER_SCAN_INTERVAL, DEFAULT_POWER_SCAN_INTERVAL)),
+        )
+        self.client = client
+        self.circuits = circuits
+        self.retry_delay = RETRY_DELAY
+
+    async def _async_update_data(self) -> AiSeg2PowerData:
+        try:
+            flow = await _with_retry(self.client.fetch_power_flow, POWER_ATTEMPTS, self.retry_delay)
+            readings = (
+                await _with_retry(self.client.fetch_circuit_power, POWER_ATTEMPTS, self.retry_delay)
+                if self.circuits
+                else []
+            )
+        except AiSeg2AuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except AiSeg2Error as err:
+            raise UpdateFailed(str(err)) from err
+        return AiSeg2PowerData(flow=flow, circuits=match_circuit_power(self.circuits, readings))
+
+
+@dataclass
+class AiSeg2RuntimeData:
+    """The coordinators of one AiSEG2."""
+
+    energy: AiSeg2Coordinator
+    power: AiSeg2PowerCoordinator

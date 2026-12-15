@@ -15,11 +15,15 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, Tex
 
 from .api import AiSeg2AuthError, AiSeg2Client, AiSeg2Error
 from .const import (
+    CONF_POWER_SCAN_INTERVAL,
     CONF_SCAN_INTERVAL,
+    DEFAULT_POWER_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USER,
     DOMAIN,
+    MAX_POWER_SCAN_INTERVAL,
     MAX_SCAN_INTERVAL,
+    MIN_POWER_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
 )
 
@@ -44,6 +48,9 @@ OPTIONS_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(
             int, vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)
+        ),
+        vol.Required(CONF_POWER_SCAN_INTERVAL, default=DEFAULT_POWER_SCAN_INTERVAL): vol.All(
+            int, vol.Range(min=MIN_POWER_SCAN_INTERVAL, max=MAX_POWER_SCAN_INTERVAL)
         ),
     }
 )
@@ -140,7 +147,7 @@ class AiSeg2ConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AiSeg2OptionsFlow(OptionsFlowWithReload):
-    """Change the update interval. Home Assistant reloads the entry when it changes."""
+    """Change the update intervals. Home Assistant reloads the entry when they change."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the options form."""

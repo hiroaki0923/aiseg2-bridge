@@ -11,7 +11,12 @@ from custom_components.aiseg2_bridge.api import (
     AiSeg2ConnectionError,
     AiSeg2ParseError,
     Circuit,
+    CircuitPower,
+    circuit_match_key,
+    match_circuit_power,
+    parse_kw,
     parse_kwh,
+    parse_watts,
 )
 
 from .conftest import HOST, FakeAiSeg2
@@ -88,3 +93,93 @@ async def test_circuit_names_are_converted_to_halfwidth(client: AiSeg2Client, ai
     names = [circuit.name for circuit in await client.fetch_circuit_catalog()]
 
     assert names == ["W.I.Cトイレ(2)", "家電用①", "予備"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (" 120W", 120.0),
+        ("1850W", 1850.0),
+        ("1.2kW", 1200.0),
+        ("１２Ｗ", 12.0),
+        ("1,234W", 1234.0),
+        ("", 0.0),
+        (" ", 0.0),
+    ],
+)
+def test_parse_watts(text: str, expected: float) -> None:
+    assert parse_watts(text) == expected
+
+
+@pytest.mark.parametrize("text", ["---", "120", "W"])
+def test_parse_watts_unknown(text: str) -> None:
+    assert parse_watts(text) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("0.7", 0.7), (1.2, 1.2), ("0", 0.0), ("-", None), ("", None), (None, None)]
+)
+def test_parse_kw(value: object, expected: float | None) -> None:
+    assert parse_kw(value) == expected
+
+
+def test_parse_kw_rejects_text() -> None:
+    with pytest.raises(AiSeg2ParseError):
+        parse_kw("abc")
+
+
+def test_circuit_match_key() -> None:
+    """Full-width characters, spaces, line breaks and middle dots do not matter when matching names."""
+    assert circuit_match_key("Ｗ．Ｉ．Ｃ（2）") == circuit_match_key("W.I.C(2)")
+    assert circuit_match_key("北側の\n回路") == circuit_match_key("北側の回路")
+    assert circuit_match_key("回路・南") == circuit_match_key("回路 南")
+
+
+def test_match_circuit_power() -> None:
+    circuits = [Circuit("8", "回路A"), Circuit("9", "予備"), Circuit("10", "予備"), Circuit("11", "回路D")]
+    readings = [CircuitPower("回路A", 120.0), CircuitPower("予備", 0.0), CircuitPower("予備", 0.0)]
+
+    assert match_circuit_power(circuits, readings) == {"8": 120.0, "9": 0.0, "10": 0.0, "11": None}
+
+    readings[2] = CircuitPower("予備", 15.0)
+    assert match_circuit_power(circuits, readings) == {"8": 120.0, "9": None, "10": None, "11": None}
+
+
+async def test_fetch_power_flow(client: AiSeg2Client) -> None:
+    flow = await client.fetch_power_flow()
+
+    assert (flow.use_kw, flow.gen_kw) == (1.2, 0.5)
+
+
+async def test_fetch_power_flow_without_values(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    aiseg2.power_flow = {"other": 1}
+
+    with pytest.raises(AiSeg2ParseError):
+        await client.fetch_power_flow()
+
+
+async def test_fetch_circuit_power_reads_every_page(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    aiseg2.circuit_power = [(f"回路{n}", f" {n}W") for n in range(1, 24)]
+
+    readings = await client.fetch_circuit_power()
+
+    assert [r.name for r in readings] == [f"回路{n}" for n in range(1, 24)]
+    assert readings[22].watts == 23.0
+    assert [path for path in aiseg2.requests if "electricflow" in path] == [
+        "/page/electricflow/1112",
+        "/page/electricflow/1113?id=2",
+        "/page/electricflow/1113?id=3",
+    ]
+
+
+async def test_fetch_circuit_power_joins_wrapped_names(client: AiSeg2Client) -> None:
+    readings = await client.fetch_circuit_power()
+
+    assert readings == [CircuitPower("回路A", 120.0), CircuitPower("回路B", 0.0)]
+
+
+async def test_fetch_circuit_power_without_circuits(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    aiseg2.circuit_power = []
+
+    with pytest.raises(AiSeg2ParseError):
+        await client.fetch_circuit_power()

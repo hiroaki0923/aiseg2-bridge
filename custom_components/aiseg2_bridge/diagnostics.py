@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .coordinator import AiSeg2ConfigEntry
 
@@ -16,20 +17,23 @@ from .coordinator import AiSeg2ConfigEntry
 TO_REDACT = {CONF_HOST, CONF_PASSWORD, CONF_USERNAME, "title", "unique_id"}
 
 
+def _status(coordinator: DataUpdateCoordinator[Any], host: str) -> dict[str, Any]:
+    last_exception = coordinator.last_exception
+    return {
+        "last_update_success": coordinator.last_update_success,
+        "last_exception": repr(last_exception).replace(host, REDACTED) if last_exception else None,
+        "update_interval_seconds": coordinator.update_interval.total_seconds() if coordinator.update_interval else None,
+        "data": asdict(coordinator.data) if coordinator.data else None,
+    }
+
+
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
-    coordinator = entry.runtime_data
-    last_exception = coordinator.last_exception
-    error = repr(last_exception).replace(entry.data[CONF_HOST], REDACTED) if last_exception else None
+    host = entry.data[CONF_HOST]
+    energy = entry.runtime_data.energy
     return {
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
-        "coordinator": {
-            "last_update_success": coordinator.last_update_success,
-            "last_exception": error,
-            "update_interval_seconds": (
-                coordinator.update_interval.total_seconds() if coordinator.update_interval else None
-            ),
-        },
-        "circuit_ids": [circuit.id for circuit in coordinator.circuits],
-        "data": asdict(coordinator.data) if coordinator.data else None,
+        "circuit_ids": [circuit.id for circuit in energy.circuits],
+        "energy": _status(energy, host),
+        "power": _status(entry.runtime_data.power, host),
     }

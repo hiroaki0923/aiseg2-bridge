@@ -12,7 +12,7 @@ from homeassistant.helpers.httpx_client import get_async_client
 
 from .api import AiSeg2Client
 from .const import DOMAIN
-from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator
+from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator, AiSeg2PowerCoordinator, AiSeg2RuntimeData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,9 +27,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> bo
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
     )
-    coordinator = AiSeg2Coordinator(hass, entry, client)
-    await coordinator.async_config_entry_first_refresh()
-    entry.runtime_data = coordinator
+    energy = AiSeg2Coordinator(hass, entry, client)
+    await energy.async_config_entry_first_refresh()
+    power = AiSeg2PowerCoordinator(hass, entry, client, energy.circuits)
+    # 今の電力が読めなくても設定は止めない。電力量のセンサーは使え、今の電力は次の更新で読み直す
+    await power.async_refresh()
+    entry.runtime_data = AiSeg2RuntimeData(energy=energy, power=power)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
