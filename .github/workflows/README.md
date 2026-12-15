@@ -1,67 +1,34 @@
-# GitHub Actions Setup
+# GitHub Actions
 
-## HACS Integration Release Workflow
+## CI (`ci.yml`)
 
-This repository uses GitHub Actions to automate the release process for the Home Assistant Custom Component (HACS integration).
+Runs on every pull request and on every push to `main`:
 
-## Setup (First Time Only)
+- **lint**: `ruff check` and `ruff format --check`, with the settings in `pyproject.toml`
+- **test**: `pytest` with the packages in `requirements_test.txt`
 
-Before creating releases, you need to install git hooks:
+## Release (`release.yml`)
 
-```bash
-# Install git hooks for automatic version management
-./setup-hooks.sh
-```
+Runs when a version tag such as `v0.5.0` is pushed.
 
-This installs a pre-push hook that automatically updates `manifest.json` when you push version tags.
+1. **validate**: checks that the tag matches `version` in `custom_components/aiseg2_bridge/manifest.json`, and runs
+   the HACS validation. The `brands` check is skipped: a custom integration is not registered in
+   home-assistant/brands, and its icon lives in `custom_components/aiseg2_bridge/brand/` instead.
+2. **release**: creates a GitHub release with installation instructions and release notes generated from the merged
+   pull requests. It runs only when `validate` passes.
 
-## What happens when you create a release tag
+## Making a release
 
-When you push a version tag (e.g., `v0.3.0`):
+1. Bump `version` in `manifest.json` in a pull request, together with the changes it releases, and merge it.
+2. Tag the merge commit on `main` and push the tag:
 
-1. **Pre-push hook** (local) - Automatically updates `manifest.json` version and commits the change
-2. **HACS Validation** (GitHub) - Validates the integration against HACS standards  
-3. **Create GitHub Release** (GitHub) - Creates a release with HACS installation instructions
+   ```bash
+   git switch main && git pull
+   git tag v0.5.0
+   git push origin v0.5.0
+   ```
 
-## Creating a release
+If the tag and `manifest.json` disagree, the release fails and nothing is published. Delete the tag, fix the version
+in a pull request, and tag again.
 
-To create a new release:
-
-```bash
-# Create and push a version tag
-git tag v0.3.0
-git push origin v0.3.0  # Pre-push hook auto-updates manifest.json
-```
-
-The version should follow semantic versioning (e.g., `v1.2.3`).
-
-## Workflow Details
-
-### Jobs
-
-1. **validate-hacs**: Runs HACS validation to ensure integration compatibility
-2. **create-release**: Creates a GitHub release with installation instructions and changelog
-
-### Local Automation
-
-- **pre-push hook**: Automatically updates `manifest.json` version when pushing version tags
-
-### Generated Release Content
-
-The release will include:
-- HACS installation instructions
-- Manual installation steps
-- Auto-generated changelog from commit messages
-- Links to documentation
-
-## No Additional Setup Required
-
-Unlike Docker-based workflows, this HACS workflow doesn't require any repository secrets or external service configuration. It uses the built-in `GITHUB_TOKEN` for all operations.
-
-## Release Location
-
-Releases will be available at: `https://github.com/hiroaki0923/aiseg2-bridge/releases`
-
-Users can install the integration through:
-- HACS (recommended)
-- Manual download from GitHub releases
+No secrets are needed; the workflows use the built-in `GITHUB_TOKEN`.
