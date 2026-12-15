@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.loader import async_get_integration
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.aiseg2_bridge.const import CONF_SCAN_INTERVAL, DOMAIN
@@ -55,6 +56,40 @@ async def test_setup_creates_sensors(hass: HomeAssistant, aiseg2: FakeAiSeg2, co
         assert state.attributes["unit_of_measurement"] == "kWh"
         assert "last_reset" in state.attributes
     assert hass.states.get("sensor.aiseg2_bridge_c8").attributes["friendly_name"] == f"AiSEG2 ({HOST}) 回路A"
+    assert (
+        hass.states.get("sensor.aiseg2_bridge_buy").attributes["friendly_name"]
+        == f"AiSEG2 ({HOST}) Purchased Energy Today"
+    )
+
+
+async def test_sensor_names_in_japanese(hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry) -> None:
+    hass.config.language = "ja"
+
+    await _setup(hass, config_entry)
+
+    names = {
+        entity_id: hass.states.get(entity_id).attributes["friendly_name"].removeprefix(f"AiSEG2 ({HOST}) ")
+        for entity_id in (
+            "sensor.aiseg2_bridge_total_use",
+            "sensor.aiseg2_bridge_buy",
+            "sensor.aiseg2_bridge_sell",
+            "sensor.aiseg2_bridge_gen",
+        )
+    }
+    assert names == {
+        "sensor.aiseg2_bridge_total_use": "本日の使用電力量",
+        "sensor.aiseg2_bridge_buy": "本日の購入電力量",
+        "sensor.aiseg2_bridge_sell": "本日の売電量",
+        "sensor.aiseg2_bridge_gen": "本日の発電量",
+    }
+
+
+async def test_brand_icon(hass: HomeAssistant) -> None:
+    """Home Assistant shows the icon of a custom integration from its brand directory."""
+    integration = await async_get_integration(hass, DOMAIN)
+
+    assert integration.has_branding
+    assert (integration.file_path / "brand" / "icon.png").is_file()
 
 
 async def test_setup_retries_when_unreachable(

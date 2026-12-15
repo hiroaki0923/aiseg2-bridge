@@ -79,3 +79,12 @@ async def test_connection_errors(client: AiSeg2Client, aiseg2: FakeAiSeg2, failu
 
     with pytest.raises(AiSeg2ConnectionError):
         await client.fetch_totals()
+
+
+async def test_circuit_names_are_converted_to_halfwidth(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    # AiSEG2 は回路名を全角の英数字で返す。丸数字やカタカナはそのまま
+    aiseg2.circuits = {"8": "Ｗ．Ｉ．Ｃトイレ（2）", "9": "家電用①", "10": "　予備　"}
+
+    names = [circuit.name for circuit in await client.fetch_circuit_catalog()]
+
+    assert names == ["W.I.Cトイレ(2)", "家電用①", "予備"]

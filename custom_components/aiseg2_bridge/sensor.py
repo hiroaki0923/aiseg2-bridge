@@ -15,12 +15,8 @@ from .api import Circuit
 from .const import DOMAIN, JST
 from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator
 
-TOTAL_KEYS = [
-    ("total_use_kwh", "Total Energy Today"),
-    ("buy_kwh", "Purchased Energy Today"),
-    ("sell_kwh", "Sold Energy Today"),
-    ("gen_kwh", "Generated Energy Today"),
-]
+# 合計値のキー。名前は translations の entity.sensor.<translation_key> にある
+TOTAL_KEYS = ["total_use_kwh", "buy_kwh", "sell_kwh", "gen_kwh"]
 
 
 async def async_setup_entry(
@@ -30,7 +26,7 @@ async def async_setup_entry(
 ) -> None:
     """Create a sensor for each total and each circuit."""
     coordinator = entry.runtime_data
-    entities: list[SensorEntity] = [TotalEnergySensor(coordinator, key, name) for key, name in TOTAL_KEYS]
+    entities: list[SensorEntity] = [TotalEnergySensor(coordinator, key) for key in TOTAL_KEYS]
     entities.extend(CircuitEnergySensor(coordinator, circuit) for circuit in coordinator.circuits)
     async_add_entities(entities)
 
@@ -66,11 +62,11 @@ class AiSeg2EnergySensor(CoordinatorEntity[AiSeg2Coordinator], SensorEntity):
 class TotalEnergySensor(AiSeg2EnergySensor):
     """Today's usage, purchase, sale or generation."""
 
-    def __init__(self, coordinator: AiSeg2Coordinator, key: str, name: str) -> None:
+    def __init__(self, coordinator: AiSeg2Coordinator, key: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, key)
         self._key = key
-        self._attr_name = name
+        self._attr_translation_key = key.removesuffix("_kwh")
         self.entity_id = f"sensor.{DOMAIN}_{key.removesuffix('_kwh')}"
 
     @property

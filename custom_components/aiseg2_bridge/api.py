@@ -25,6 +25,8 @@ USER_AGENT = "aiseg2/ha-integration"
 _NUM = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # 1日で 999 MWh を超える値は読み取りの誤りとみなす
 _MAX_DAILY_KWH = 999_999
+# 全角の英数字・記号 (U+FF01–U+FF5E) と全角スペースを半角にする。丸数字やカタカナはそのまま残す
+_FULLWIDTH_TO_ASCII = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | {0x3000: 0x20}
 
 
 class AiSeg2Error(Exception):
@@ -51,9 +53,14 @@ class Circuit:
     name: str
 
 
+def to_halfwidth(text: str) -> str:
+    """Convert full-width ASCII such as "Ｗ．Ｉ．Ｃ（2）" to "W.I.C(2)", keeping other characters."""
+    return text.translate(_FULLWIDTH_TO_ASCII)
+
+
 def parse_kwh(text: str) -> float:
     """Parse an energy value such as "1,234.5" or "１２．３" into kWh."""
-    normalized = text.translate(str.maketrans("０１２３４５６７８９．，", "0123456789.,")).replace(",", "")
+    normalized = to_halfwidth(text).replace(",", "")
     match = _NUM.search(normalized)
     if match is None:
         raise AiSeg2ParseError(f"No number in {text!r}")
@@ -125,7 +132,10 @@ class AiSeg2Client:
         except ValueError as err:
             raise AiSeg2ParseError("Circuit list is not valid JSON") from err
         return [
-            Circuit(id=str(item.get("strId")), name=str(item.get("strCircuit") or f"Circuit {item.get('strId')}"))
+            Circuit(
+                id=str(item.get("strId")),
+                name=to_halfwidth(str(item.get("strCircuit") or f"Circuit {item.get('strId')}")).strip(),
+            )
             for item in data.get("arrayCircuitNameList", [])
             if item.get("strBtnType") == "1"
         ]

@@ -47,5 +47,21 @@
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "total_use": {
+        "name": "Total Energy Today"
+      },
+      "buy": {
+        "name": "Purchased Energy Today"
+      },
+      "sell": {
+        "name": "Sold Energy Today"
+      },
+      "gen": {
+        "name": "Generated Energy Today"
+      }
+    }
   }
 }

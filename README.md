@@ -62,17 +62,32 @@ AiSEG2がパスワードを受け付けなくなった場合は、Home Assistant
 更新後の最初の起動で自動的に移行され、エンティティIDと履歴は変わりません。
 移行後に 0.4.x 以前へ戻すと、設定エントリーが読み込めなくなります。戻すときは、更新前に取った Home Assistant のバックアップから復元してください。
 
+表示に関わる変更もあります。エンティティIDは変わりませんが、名前を自分で付けていないところの表示が変わります。
+
+- 合計値のセンサーの名前が、Home Assistantの言語設定に合わせて表示されるようになりました（日本語なら「本日の購入電力量」など）。
+- 回路名の全角の英数字と記号を半角にしました。
+- 統合のアイコンが表示されるようになりました（Home Assistant 2026 以降）。
+
 ## Home Assistant での表示
 
-統合により、以下のセンサーが自動的に作成されます：
+統合により、以下のセンサーが自動的に作成されます。名前はHome Assistantの言語設定に合わせて日本語か英語で表示されます：
 
-- **Total Energy Today** - 本日の総使用量
-- **Purchased Energy Today** - 本日の購入電力量  
-- **Sold Energy Today** - 本日の売電量
-- **Generated Energy Today** - 本日の発電量
-- **回路名** - 各回路の使用量（回路設定に応じて）
+| エンティティID | 日本語名 | 英語名 |
+|---|---|---|
+| `sensor.aiseg2_bridge_total_use` | 本日の使用電力量 | Total Energy Today |
+| `sensor.aiseg2_bridge_buy` | 本日の購入電力量 | Purchased Energy Today |
+| `sensor.aiseg2_bridge_sell` | 本日の売電量 | Sold Energy Today |
+| `sensor.aiseg2_bridge_gen` | 本日の発電量 | Generated Energy Today |
+| `sensor.aiseg2_bridge_c<回路ID>` | AiSEG2に登録された回路名 | 同左 |
+
+回路名は、AiSEG2が全角で返す英数字と記号（「Ｗ．Ｉ．Ｃ（2）」など）を半角にして使います。丸数字やカタカナはそのままです。
 
 全てのセンサーは `device_class: energy` で、Home Assistantのエネルギーダッシュボードで使用できます。
+
+### 診断情報
+
+不具合を報告するときは、統合のメニューの「診断情報をダウンロード」で取れるファイルを添えてください。
+AiSEG2のアドレス、ユーザー名、パスワード、回路名は伏せてあり、回路はIDと値だけが入ります。
 
 ## 開発者向け情報
 
