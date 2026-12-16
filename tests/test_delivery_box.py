@@ -20,7 +20,7 @@ from .conftest import ARRIVAL_HISTORY_PAGE, DEVICE_PAGE, ENTRY_DATA, HOST, FakeA
 
 OCCUPIED = "binary_sensor.aiseg2_bridge_delivery_box_occupied"
 LAST_ARRIVAL = "sensor.aiseg2_bridge_delivery_box_last_arrival"
-POLL = timedelta(seconds=30)
+POLL = timedelta(seconds=60)
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -113,7 +113,7 @@ async def test_history_is_read_every_five_minutes_otherwise(
     assert not [path for path in box.requests if path.startswith(ARRIVAL_HISTORY_PAGE)]
 
     box.arrivals.insert(0, "2026/01/11 14:02")
-    for _ in range(10):
+    for _ in range(5):
         await _poll(hass, freezer)
 
     assert len([path for path in box.requests if path.startswith(ARRIVAL_HISTORY_PAGE)]) == 1
@@ -130,6 +130,37 @@ async def test_delivery_box_on_a_later_page(
 
     assert _state(hass, OCCUPIED) == STATE_OFF
     assert f"{DEVICE_PAGE}?page=2&old_page=1&request_by_form=1" in box.requests
+
+
+def _device_pages(box: FakeAiSeg2) -> list[str]:
+    return [path for path in box.requests if path.split("?", 1)[0] == DEVICE_PAGE]
+
+
+async def test_delivery_box_page_is_remembered(
+    hass: HomeAssistant, box: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Once the box is found on a later page, only that page is read."""
+    box.other_devices = 4
+    await _setup(hass, config_entry)
+    box.requests.clear()
+
+    await _poll(hass, freezer)
+
+    assert _device_pages(box) == [f"{DEVICE_PAGE}?page=2&old_page=1&request_by_form=1"]
+
+
+async def test_delivery_box_moved_to_another_page(
+    hass: HomeAssistant, box: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """When devices are removed, the box moves to an earlier page and is looked for again from the first page."""
+    box.other_devices = 4
+    await _setup(hass, config_entry)
+    box.other_devices = 1
+    box.delivery_box = "荷物あり"
+
+    await _poll(hass, freezer)
+
+    assert _state(hass, OCCUPIED) == STATE_ON
 
 
 async def test_unknown_status(

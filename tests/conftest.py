@@ -28,6 +28,7 @@ REALM = "AiSEG2"
 NONCE = "dGVzdG5vbmNl"
 
 POWER_FLOW_PATH = "/data/electricflow/111/update"
+CIRCUIT_LIST_PAGE = "/page/graph/583"
 CIRCUIT_POWER_PAGE = "/page/electricflow/1112"
 CIRCUIT_POWER_MORE_PAGE = "/page/electricflow/1113"
 DEVICE_PAGE = "/page/devices/device/32"
@@ -46,6 +47,21 @@ def kwh_page(value: str) -> str:
     return (
         f'<html><body><div><span id="val_kwh">{value}</span></div><div><span id="val_kwh">99</span></div></body></html>'
     )
+
+
+def circuit_list_page(rows: list[tuple[str, str, str]], page_count: int) -> str:
+    """Return the circuit list page like AiSEG2's: a stage per circuit (ID, name, value), links to the other pages."""
+    links = "".join(
+        f'<div class="tab-desc-{n} button hit" href="/page/graph/583?id={n}"></div>' for n in range(2, page_count + 1)
+    )
+    stages = "".join(
+        f'<div id="stage_{i}" class="column c-{i}"><div class="c_bar"></div><div class="c_value">{value}</div>'
+        f'<div class="c_button button w124 h53" href="/page/graph/584?id=1" circuitid="{cid}">'
+        f'<div class="button_text line2">{name}<br /></div><a class="hit" href="javascript:void(0);">{name}</a></div>'
+        '<div></div><div class="c_bar_connect"></div></div>'
+        for i, (cid, name, value) in enumerate(rows, 1)
+    )
+    return f'<html><body><div id="tab-area">{links}</div><div id="main">{stages}</div></body></html>'
 
 
 def catalog_page(circuits: dict[str, str]) -> str:
@@ -124,6 +140,11 @@ class FakeAiSeg2:
     )
     circuits: dict[str, str] = field(default_factory=lambda: {"8": "回路A", "9": "回路B"})
     circuit_kwh: dict[str, str] = field(default_factory=lambda: {"8": "1.5", "9": "0.25"})
+    # 回路一覧のページ (583) に出す値。None なら circuit_kwh から作る (" 1.5kWh"、0 は空欄、None の回路は出さない)
+    listed_kwh: dict[str, str] | None = None
+    list_page_size: int = 10
+    # 回路一覧のページを頼まれた日
+    listed_days: list[str] = field(default_factory=list)
     power_flow: dict[str, Any] = field(
         default_factory=lambda: {"g_capacity": "0.5", "u_capacity": "1.2", "lo_buy_sell": 0, "measReg": 1}
     )
@@ -163,6 +184,8 @@ class FakeAiSeg2:
             cid = json.loads(base64.b64decode(request.url.params["data"]))["circuitid"]
             value = self.circuit_kwh.get(cid)
             return httpx.Response(200, text=kwh_page(value) if value is not None else "<html></html>")
+        if path == CIRCUIT_LIST_PAGE:
+            return self._circuit_list(request)
         if path == POWER_FLOW_PATH and request.method == "POST":
             # AiSEG2 の画面と同じく、フォームの data に JSON を入れて送ってくること
             form = parse_qs(request.content.decode())
@@ -190,6 +213,31 @@ class FakeAiSeg2:
                 return httpx.Response(400)
             return httpx.Response(200, text=arrival_history_page(self.arrivals))
         return httpx.Response(404)
+
+    def _circuit_list(self, request: httpx.Request) -> httpx.Response:
+        """Like AiSEG2: the day and the page number go in data, and without them the page fails."""
+        try:
+            query = json.loads(base64.b64decode(request.url.params["data"]))
+            year, month, day = query["day"]
+            assert query["term"] == f"{year:04d}/{month:02d}/{day:02d}"
+            assert query["termStr"] == "day"
+            number = int(query["id"])
+        except (KeyError, ValueError, TypeError, AssertionError):
+            return httpx.Response(500)
+        self.listed_days.append(query["term"])
+        if self.listed_kwh is not None:
+            listed = self.listed_kwh
+        else:
+            listed = {
+                cid: "" if float(value) == 0 else f" {value}kWh"
+                for cid, value in self.circuit_kwh.items()
+                if value is not None
+            }
+        rows = [(cid, name, listed[cid]) for cid, name in self.circuits.items() if cid in listed]
+        size = self.list_page_size
+        pages = [rows[i : i + size] for i in range(0, len(rows), size)] or [[]]
+        # 最後より先のページを頼むと、最後のページが返る
+        return httpx.Response(200, text=circuit_list_page(pages[min(number, len(pages)) - 1], len(pages)))
 
     def _authorized(self, request: httpx.Request) -> bool:
         """Check an RFC 7616 Digest (MD5, qop=auth) Authorization header."""

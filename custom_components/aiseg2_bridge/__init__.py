@@ -49,8 +49,11 @@ async def _async_delivery_box(
     hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client
 ) -> AiSeg2DeliveryBoxCoordinator | None:
     """Create the delivery box coordinator if AiSEG2 shows a delivery box. Never stop setup because of it."""
+    page = 1
     try:
-        found = await client.fetch_delivery_box() is not None
+        box = await client.fetch_delivery_box()
+        found = box is not None
+        page = box.page if box is not None else 1
     except AiSeg2Error as err:
         # 前に宅配ボックスが見つかっていれば、センサーを残して次の更新で読み直す
         found = (
@@ -61,7 +64,7 @@ async def _async_delivery_box(
             _LOGGER.warning("Could not look for a delivery box on AiSEG2; reload the integration to retry: %s", err)
     if not found:
         return None
-    coordinator = AiSeg2DeliveryBoxCoordinator(hass, entry, client)
+    coordinator = AiSeg2DeliveryBoxCoordinator(hass, entry, client, page)
     await coordinator.async_refresh()
     return coordinator
 

@@ -8,8 +8,8 @@ import json
 import re
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from math import ceil
 from typing import Any
 from urllib.parse import urljoin
@@ -27,7 +27,12 @@ TOTAL_PAGES: dict[str, str] = {
     "gen_kwh": "/page/graph/51111",
 }
 CIRCUIT_CATALOG_PAGE = "/page/setting/installation/734"
+# 1回路の今日の電力量のページ
 CIRCUIT_PAGE = "/page/graph/584"
+# 回路ごとの電力量の一覧。10回路ずつのページで、続きのページへのリンクが付いている。日付とページ番号は data で渡す
+CIRCUIT_LIST_PAGE = "/page/graph/583"
+_LIST_PAGE_ID = re.compile(r"/page/graph/583\?id=([0-9]+)")
+_LISTED_KWH = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*kWh", re.IGNORECASE)
 # 今の電力。トップの「現在の電気」が5秒ごとに呼んでいる JSON
 POWER_FLOW_PATH = "/data/electricflow/111/update"
 # 回路ごとの今の電力。使用量の多い順に10回路ずつ並ぶ HTML で、続きのページへのリンクが付いている
@@ -95,6 +100,8 @@ class DeliveryBox:
     status: str
     # 着荷履歴のページ。URL には機器の識別番号が入るので、ログやエラーには出さない
     history_path: str | None
+    # 機器の画面の何ページ目にあったか
+    page: int = 1
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,22 @@ def parse_kwh(text: str) -> float:
     if value > _MAX_DAILY_KWH:
         raise AiSeg2ParseError(f"Implausible energy value {value} from {text!r}")
     return value
+
+
+def parse_listed_kwh(text: str) -> float | None:
+    """Parse a circuit's energy on the circuit list page, such as " 0.007kWh".
+
+    AiSEG2 leaves the value empty for a circuit that has used nothing today (its own page shows 0.000),
+    so empty is 0 kWh. Anything else that is not an energy value is None.
+    """
+    normalized = to_halfwidth(text).replace(",", "").strip()
+    if not normalized:
+        return 0.0
+    match = _LISTED_KWH.fullmatch(normalized)
+    if match is None:
+        return None
+    value = float(match.group(1))
+    return value if value <= _MAX_DAILY_KWH else None
 
 
 def parse_kw(value: Any) -> float | None:
@@ -205,6 +228,28 @@ def match_circuit_power(circuits: list[Circuit], readings: list[CircuitPower]) -
         values = by_name.get(circuit_match_key(circuit.name), [])
         result[circuit.id] = values[0] if values and len(set(values)) == 1 else None
     return result
+
+
+def _parse_circuit_list_page(root: html.HtmlElement) -> dict[str, float | None]:
+    values: dict[str, float | None] = {}
+    for stage in root.xpath('//div[starts-with(@id, "stage_")]'):
+        ids = stage.xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " c_button ")]/@circuitid')
+        kwh = stage.xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " c_value ")]')
+        if ids and kwh:
+            values[str(ids[0])] = parse_listed_kwh(kwh[0].text_content())
+    return values
+
+
+def _circuit_list_path(day: date, page: int) -> str:
+    """The circuit list page for a day, with the query the page's own links send."""
+    query = {"day": [day.year, day.month, day.day], "term": day.strftime("%Y/%m/%d"), "termStr": "day", "id": str(page)}
+    data = base64.b64encode(json.dumps(query, separators=(",", ":")).encode()).decode()
+    return f"{CIRCUIT_LIST_PAGE}?data={data}"
+
+
+def _device_page_path(page: int) -> str:
+    # 2ページ目以降は、画面と同じく page と old_page を付けて読む
+    return DEVICE_PAGE if page == 1 else f"{DEVICE_PAGE}?page={page}&old_page={page - 1}&request_by_form=1"
 
 
 def _parse_circuit_power_page(root: html.HtmlElement) -> list[CircuitPower]:
@@ -325,6 +370,21 @@ class AiSeg2Client:
             if item.get("strBtnType") == "1"
         ]
 
+    async def fetch_circuits_kwh(self, day: date) -> dict[str, float | None]:
+        """Fetch the consumption (kWh) of every circuit on the circuit list pages for a day, 10 circuits per page.
+
+        The keys are circuit IDs. A value that cannot be read is None.
+        """
+        root = await self._get(_circuit_list_path(day, 1))
+        values = _parse_circuit_list_page(root)
+        if not values:
+            raise AiSeg2ParseError(f"No circuits in {CIRCUIT_LIST_PAGE}")
+        links = {int(m.group(1)) for href in root.xpath("//@href") if (m := _LIST_PAGE_ID.search(href))}
+        page_ids = sorted(links - {1})
+        for page_id in page_ids:
+            values.update(_parse_circuit_list_page(await self._get(_circuit_list_path(day, page_id))))
+        return values
+
     async def fetch_circuit_kwh(self, circuit_id: str) -> float:
         """Fetch today's consumption (kWh) of one circuit."""
         query = base64.b64encode(json.dumps({"circuitid": str(circuit_id)}).encode()).decode()
@@ -348,19 +408,28 @@ class AiSeg2Client:
             readings.extend(_parse_circuit_power_page(await self._get(f"{CIRCUIT_POWER_MORE_PAGE}?id={page_id}")))
         return readings
 
-    async def fetch_delivery_box(self) -> DeliveryBox | None:
-        """Find the delivery box on the device pages. Return None when AiSEG2 has none."""
+    async def fetch_delivery_box(self, page: int = 1) -> DeliveryBox | None:
+        """Find the delivery box on the device pages. Return None when AiSEG2 has none.
+
+        Give the page where the box was last time, and only that page is read while the box stays there.
+        """
+        if page > 1:
+            try:
+                box = _parse_delivery_box(await self._get(_device_page_path(page)))
+            except (AiSeg2ConnectionError, AiSeg2ParseError):
+                # 機器が減ってそのページがなくなったときなど。1ページ目から探し直す
+                box = None
+            if box is not None:
+                return replace(box, page=page)
         root = await self._get(DEVICE_PAGE)
         if (box := _parse_delivery_box(root)) is not None:
             return box
-        # 2ページ目以降は、画面と同じく page と old_page を付けて読む
         scripts = root.xpath('//script[contains(text(), "window.onload")]/text()')
         match = _DEVICE_INIT.search(scripts[0]) if scripts else None
         pages = ceil(int(match.group(1)) / DEVICES_PER_PAGE) if match else 1
-        for page in range(2, pages + 1):
-            root = await self._get(f"{DEVICE_PAGE}?page={page}&old_page={page - 1}&request_by_form=1")
-            if (box := _parse_delivery_box(root)) is not None:
-                return box
+        for number in range(2, pages + 1):
+            if (box := _parse_delivery_box(await self._get(_device_page_path(number)))) is not None:
+                return replace(box, page=number)
         return None
 
     async def fetch_last_arrival(self, history_path: str) -> datetime | None:

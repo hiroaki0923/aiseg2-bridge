@@ -236,11 +236,11 @@ async def test_options_keep_power_interval_default_for_old_entries(
     hass.config_entries.async_update_entry(config_entry, options={CONF_SCAN_INTERVAL: 300})
     await _setup(hass, config_entry)
 
-    assert config_entry.runtime_data.power.update_interval == timedelta(seconds=30)
+    assert config_entry.runtime_data.power.update_interval == timedelta(seconds=60)
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 300})
 
-    assert config_entry.options == {CONF_SCAN_INTERVAL: 300, CONF_POWER_SCAN_INTERVAL: 30}
+    assert config_entry.options == {CONF_SCAN_INTERVAL: 300, CONF_POWER_SCAN_INTERVAL: 60}
 
 
 async def test_missing_total_makes_sensors_unavailable(
@@ -271,6 +271,92 @@ async def test_failed_circuit_is_unknown_not_zero(
     assert hass.states.get("sensor.aiseg2_bridge_c8").state == STATE_UNKNOWN
     assert hass.states.get("sensor.aiseg2_bridge_c9").state == "0.25"
     assert hass.states.get("sensor.aiseg2_bridge_buy").state == "7.25"
+
+
+def _graph_pages(aiseg2: FakeAiSeg2) -> list[str]:
+    """The energy pages read, without their queries."""
+    return sorted(path.split("?", 1)[0] for path in aiseg2.requests if path.startswith("/page/graph/"))
+
+
+async def test_circuits_are_read_from_the_list_pages(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """The list pages hold 10 circuits each, so no circuit needs a page of its own."""
+    await _setup(hass, config_entry)
+    aiseg2.circuit_kwh = {"8": "1.75", "9": "0.5"}
+    aiseg2.requests.clear()
+
+    await _poll(hass, freezer, config_entry)
+
+    assert hass.states.get("sensor.aiseg2_bridge_c8").state == "1.75"
+    assert hass.states.get("sensor.aiseg2_bridge_c9").state == "0.5"
+    assert _graph_pages(aiseg2) == [
+        "/page/graph/51111",
+        "/page/graph/52111",
+        "/page/graph/53111",
+        "/page/graph/54111",
+        "/page/graph/583",
+    ]
+
+
+async def test_circuit_missing_from_the_list_is_read_alone(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    await _setup(hass, config_entry)
+    aiseg2.listed_kwh = {"8": " 1.5kWh"}
+    aiseg2.circuit_kwh["9"] = "0.75"
+    aiseg2.requests.clear()
+
+    await _poll(hass, freezer, config_entry)
+
+    assert hass.states.get("sensor.aiseg2_bridge_c9").state == "0.75"
+    assert _graph_pages(aiseg2).count("/page/graph/584") == 1
+
+
+async def test_lower_value_on_the_same_day_is_checked(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """A drop within the day would show up in the statistics, so the circuit's own page decides."""
+    freezer.move_to("2026-01-10 03:00:00+00:00")  # 日本時間の 12:00
+    await _setup(hass, config_entry)
+    aiseg2.listed_kwh = {"8": "", "9": " 0.25kWh"}
+    aiseg2.circuit_kwh["8"] = "1.6"
+    aiseg2.requests.clear()
+
+    await _poll(hass, freezer, config_entry)
+
+    assert hass.states.get("sensor.aiseg2_bridge_c8").state == "1.6"
+    assert _graph_pages(aiseg2).count("/page/graph/584") == 1
+
+
+async def test_new_day_starts_from_zero(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """After midnight JST the values start again from 0, and the list pages are asked for the new day."""
+    freezer.move_to("2026-01-10 14:57:00+00:00")  # 日本時間の 23:57
+    await _setup(hass, config_entry)
+    aiseg2.listed_kwh = {"8": "", "9": ""}
+    aiseg2.requests.clear()
+
+    await _poll(hass, freezer, config_entry)
+
+    assert hass.states.get("sensor.aiseg2_bridge_c8").state == "0.0"
+    assert "/page/graph/584" not in _graph_pages(aiseg2)
+    assert aiseg2.listed_days[-1] == "2026/01/11"
+
+
+async def test_list_page_failure_reads_each_circuit(
+    hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """An AiSEG2 without the list pages, or one that fails on them, still gets every circuit."""
+    await _setup(hass, config_entry)
+    aiseg2.fail["/page/graph/583"] = 500
+    aiseg2.circuit_kwh = {"8": "2.0", "9": "1.0"}
+
+    await _poll(hass, freezer, config_entry)
+
+    assert hass.states.get("sensor.aiseg2_bridge_c8").state == "2.0"
+    assert hass.states.get("sensor.aiseg2_bridge_c9").state == "1.0"
 
 
 async def test_transient_error_is_retried(
