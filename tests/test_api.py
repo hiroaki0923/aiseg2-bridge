@@ -16,10 +16,12 @@ from custom_components.aiseg2_bridge.api import (
     match_circuit_power,
     parse_kw,
     parse_kwh,
+    parse_last_arrival,
+    parse_occupied,
     parse_watts,
 )
 
-from .conftest import HOST, FakeAiSeg2
+from .conftest import ARRIVAL_HISTORY_PAGE, HOST, FakeAiSeg2, arrival_history_page
 
 
 @pytest.mark.parametrize(
@@ -183,3 +185,41 @@ async def test_fetch_circuit_power_without_circuits(client: AiSeg2Client, aiseg2
 
     with pytest.raises(AiSeg2ParseError):
         await client.fetch_circuit_power()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("荷物なし", False),
+        (" 荷物 なし ", False),
+        ("荷物無し", False),
+        ("荷物あり", True),
+        ("荷物有り", True),
+        ("", None),
+        ("通信エラー", None),
+    ],
+)
+def test_parse_occupied(text: str, expected: bool | None) -> None:
+    assert parse_occupied(text) is expected
+
+
+def test_parse_last_arrival_takes_the_latest() -> None:
+    from lxml import html
+
+    page = arrival_history_page(["2026/01/09 18:05", "2026/01/10 09:30", "2025/12/31 23:59"])
+    latest = parse_last_arrival(html.fromstring(page))
+
+    assert latest is not None
+    assert latest.isoformat() == "2026-01-10T09:30:00+09:00"
+    assert parse_last_arrival(html.fromstring(arrival_history_page([]))) is None
+
+
+async def test_errors_do_not_show_the_query(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    """The arrival history URL carries the box's identification number. Errors must not repeat it."""
+    aiseg2.fail[ARRIVAL_HISTORY_PAGE] = 500
+
+    with pytest.raises(AiSeg2ConnectionError) as err:
+        await client.fetch_last_arrival(f"{ARRIVAL_HISTORY_PAGE}?nodeIdentNum=0xfe0000000000")
+
+    assert "nodeIdentNum" not in str(err.value)
+    assert ARRIVAL_HISTORY_PAGE in str(err.value)

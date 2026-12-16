@@ -5,15 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import CONF_HOST, UnitOfEnergy, UnitOfPower
+from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import Circuit
 from .const import DOMAIN, JST
-from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator, AiSeg2PowerCoordinator
+from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator, AiSeg2DeliveryBoxCoordinator, AiSeg2PowerCoordinator
+from .entity import aiseg2_device_info
 
 # 合計値のキー。名前は translations の entity.sensor.<translation_key> にある
 TOTAL_KEYS = ["total_use_kwh", "buy_kwh", "sell_kwh", "gen_kwh"]
@@ -33,18 +33,9 @@ async def async_setup_entry(
     entities.extend(CircuitEnergySensor(energy, circuit) for circuit in energy.circuits)
     entities.extend(TotalPowerSensor(power, key) for key in POWER_KEYS)
     entities.extend(CircuitPowerSensor(power, circuit) for circuit in energy.circuits)
+    if (delivery_box := entry.runtime_data.delivery_box) is not None:
+        entities.append(DeliveryBoxLastArrivalSensor(delivery_box))
     async_add_entities(entities)
-
-
-def _device_info(entry: AiSeg2ConfigEntry) -> DeviceInfo:
-    host = entry.data[CONF_HOST]
-    return DeviceInfo(
-        identifiers={(DOMAIN, entry.entry_id)},
-        name=f"AiSEG2 ({host})",
-        manufacturer="Panasonic",
-        model="AiSEG2",
-        configuration_url=f"http://{host}",
-    )
 
 
 class AiSeg2EnergySensor(CoordinatorEntity[AiSeg2Coordinator], SensorEntity):
@@ -59,7 +50,7 @@ class AiSeg2EnergySensor(CoordinatorEntity[AiSeg2Coordinator], SensorEntity):
         """Initialize the sensor."""
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}-{key}"
-        self._attr_device_info = _device_info(coordinator.config_entry)
+        self._attr_device_info = aiseg2_device_info(coordinator.config_entry)
 
     @property
     def last_reset(self) -> datetime:
@@ -110,7 +101,7 @@ class AiSeg2PowerSensor(CoordinatorEntity[AiSeg2PowerCoordinator], SensorEntity)
         """Initialize the sensor."""
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}-{key}"
-        self._attr_device_info = _device_info(coordinator.config_entry)
+        self._attr_device_info = aiseg2_device_info(coordinator.config_entry)
 
 
 class TotalPowerSensor(AiSeg2PowerSensor):
@@ -152,3 +143,24 @@ class CircuitPowerSensor(AiSeg2PowerSensor):
         """Return the circuit's power now in W, or None if it is not on the power pages."""
         data = self.coordinator.data
         return data.circuits.get(self._circuit_id) if data else None
+
+
+class DeliveryBoxLastArrivalSensor(CoordinatorEntity[AiSeg2DeliveryBoxCoordinator], SensorEntity):
+    """When the latest parcel arrived in the delivery box, from its arrival history."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_has_entity_name = True
+    _attr_translation_key = "delivery_box_last_arrival"
+
+    def __init__(self, coordinator: AiSeg2DeliveryBoxCoordinator) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}-delivery-box-last-arrival"
+        self._attr_device_info = aiseg2_device_info(coordinator.config_entry)
+        self.entity_id = f"sensor.{DOMAIN}_delivery_box_last_arrival"
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the arrival time, or None when the history is empty or could not be read yet."""
+        data = self.coordinator.data
+        return data.last_arrival if data else None

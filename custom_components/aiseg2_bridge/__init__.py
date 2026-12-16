@@ -10,13 +10,19 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.httpx_client import get_async_client
 
-from .api import AiSeg2Client
+from .api import AiSeg2Client, AiSeg2Error
 from .const import DOMAIN
-from .coordinator import AiSeg2ConfigEntry, AiSeg2Coordinator, AiSeg2PowerCoordinator, AiSeg2RuntimeData
+from .coordinator import (
+    AiSeg2ConfigEntry,
+    AiSeg2Coordinator,
+    AiSeg2DeliveryBoxCoordinator,
+    AiSeg2PowerCoordinator,
+    AiSeg2RuntimeData,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> bool:
@@ -32,9 +38,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> bo
     power = AiSeg2PowerCoordinator(hass, entry, client, energy.circuits)
     # 今の電力が読めなくても設定は止めない。電力量のセンサーは使え、今の電力は次の更新で読み直す
     await power.async_refresh()
-    entry.runtime_data = AiSeg2RuntimeData(energy=energy, power=power)
+    entry.runtime_data = AiSeg2RuntimeData(
+        energy=energy, power=power, delivery_box=await _async_delivery_box(hass, entry, client)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _async_delivery_box(
+    hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client
+) -> AiSeg2DeliveryBoxCoordinator | None:
+    """Create the delivery box coordinator if AiSEG2 shows a delivery box. Never stop setup because of it."""
+    try:
+        found = await client.fetch_delivery_box() is not None
+    except AiSeg2Error as err:
+        # 前に宅配ボックスが見つかっていれば、センサーを残して次の更新で読み直す
+        found = (
+            er.async_get(hass).async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}-delivery-box-occupied")
+            is not None
+        )
+        if not found:
+            _LOGGER.warning("Could not look for a delivery box on AiSEG2; reload the integration to retry: %s", err)
+    if not found:
+        return None
+    coordinator = AiSeg2DeliveryBoxCoordinator(hass, entry, client)
+    await coordinator.async_refresh()
+    return coordinator
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: AiSeg2ConfigEntry) -> bool:

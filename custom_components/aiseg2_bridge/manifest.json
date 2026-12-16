@@ -1,13 +1,14 @@
 {
   "domain": "aiseg2_bridge",
   "name": "AiSEG2 Bridge",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "documentation": "https://github.com/hiroaki0923/aiseg2-bridge",
   "issue_tracker": "https://github.com/hiroaki0923/aiseg2-bridge/issues",
   "requirements": ["lxml>=5.2.0"],
   "codeowners": ["@hiroaki0923"],
   "iot_class": "local_polling",
   "integration_type": "device",
+  "categories": ["energy.meters_monitoring", "hubs_protocols.smart_home_hubs"],
   "config_flow": true,
   "loggers": ["httpx", "httpx2"]
 }

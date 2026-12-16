@@ -44,7 +44,7 @@
         "title": "Options",
         "data": {
           "scan_interval": "Energy update interval (sec, 30–3600)",
-          "power_scan_interval": "Power update interval (sec, 10–3600)"
+          "power_scan_interval": "Live values update interval: power now, delivery box (sec, 10–3600)"
         }
       }
     }
@@ -71,6 +71,14 @@
       },
       "circuit_power": {
         "name": "{circuit} Power Now"
+      },
+      "delivery_box_last_arrival": {
+        "name": "Delivery Box Last Arrival"
+      }
+    },
+    "binary_sensor": {
+      "delivery_box_occupied": {
+        "name": "Delivery Box Parcel"
       }
     }
   }

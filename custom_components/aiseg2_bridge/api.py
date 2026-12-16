@@ -9,10 +9,15 @@ import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
+from math import ceil
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 from lxml import html
+
+from .const import JST
 
 # 今日の積算値 (kWh) のページ
 TOTAL_PAGES: dict[str, str] = {
@@ -29,6 +34,11 @@ POWER_FLOW_PATH = "/data/electricflow/111/update"
 CIRCUIT_POWER_PAGE = "/page/electricflow/1112"
 CIRCUIT_POWER_MORE_PAGE = "/page/electricflow/1113"
 _MORE_PAGE_ID = re.compile(r"/page/electricflow/1113\?id=([0-9]+)")
+# 機器コントロールの画面。4台ずつのページに分かれ、宅配ボックスもここに出る
+DEVICE_PAGE = "/page/devices/device/32"
+DEVICES_PER_PAGE = 4
+_DEVICE_INIT = re.compile(r"init\(\s*([0-9]+)\s*,")
+_ARRIVAL_TIME = re.compile(r"([0-9]{4})/([0-9]{1,2})/([0-9]{1,2})\s+([0-9]{1,2}):([0-9]{2})")
 
 USER_AGENT = "aiseg2/ha-integration"
 
@@ -73,6 +83,18 @@ class PowerFlow:
 
     use_kw: float | None
     gen_kw: float | None
+
+
+@dataclass(frozen=True)
+class DeliveryBox:
+    """A delivery box as shown on the device page."""
+
+    # 荷物があれば True、なければ False。表示が読めなければ None
+    occupied: bool | None
+    # 画面の表示そのもの (「荷物なし」など)
+    status: str
+    # 着荷履歴のページ。URL には機器の識別番号が入るので、ログやエラーには出さない
+    history_path: str | None
 
 
 @dataclass(frozen=True)
@@ -127,6 +149,41 @@ def parse_watts(text: str) -> float | None:
         return None
     value = float(match.group(1))
     return value * 1000 if match.group(2) else value
+
+
+def parse_occupied(text: str) -> bool | None:
+    """Parse the delivery box status: "荷物なし" is empty, "荷物あり" has a parcel, anything else is unknown."""
+    normalized = re.sub(r"\s", "", text)
+    if any(word in normalized for word in ("なし", "無し")):
+        return False
+    if any(word in normalized for word in ("あり", "有り")):
+        return True
+    return None
+
+
+def parse_last_arrival(root: html.HtmlElement) -> datetime | None:
+    """Return the latest time in the arrival history (JST), or None when it is empty."""
+    times = [
+        datetime(*(int(part) for part in match.groups()), tzinfo=JST)
+        for text in root.xpath("//td//text()")
+        if (match := _ARRIVAL_TIME.search(text))
+    ]
+    return max(times, default=None)
+
+
+def _parse_delivery_box(root: html.HtmlElement) -> DeliveryBox | None:
+    markers = root.xpath('//div[@id="deliverybox"]')
+    if not markers:
+        return None
+    panel = markers[0].getparent()
+    values = panel.xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " kiki_val ")]')
+    links = panel.xpath('.//a[contains(@href, "32e?")]/@href')
+    status = values[0].text_content().strip() if values else ""
+    return DeliveryBox(
+        occupied=parse_occupied(status),
+        status=status,
+        history_path=urljoin(DEVICE_PAGE, links[0]) if links else None,
+    )
 
 
 def circuit_match_key(name: str) -> str:
@@ -184,6 +241,8 @@ class AiSeg2Client:
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         headers = {"User-Agent": USER_AGENT, **kwargs.pop("headers", {})}
+        # エラーには ? より前だけを出す。着荷履歴の URL などには機器の識別番号が入る
+        page = path.split("?", 1)[0]
         try:
             async with self._lock:
                 response = await self._session.request(
@@ -195,13 +254,13 @@ class AiSeg2Client:
                     **kwargs,
                 )
         except httpx.TimeoutException as err:
-            raise AiSeg2ConnectionError(f"Timeout reading {path}") from err
+            raise AiSeg2ConnectionError(f"Timeout reading {page}") from err
         except httpx.HTTPError as err:
-            raise AiSeg2ConnectionError(f"Error reading {path}: {err}") from err
+            raise AiSeg2ConnectionError(f"Error reading {page}: {err}") from err
         if response.status_code == 401:
             raise AiSeg2AuthError("Authentication failed")
         if not response.is_success:
-            raise AiSeg2ConnectionError(f"HTTP {response.status_code} from {path}")
+            raise AiSeg2ConnectionError(f"HTTP {response.status_code} from {page}")
         return response
 
     async def _get(self, path: str) -> html.HtmlElement:
@@ -288,3 +347,22 @@ class AiSeg2Client:
         for page_id in page_ids:
             readings.extend(_parse_circuit_power_page(await self._get(f"{CIRCUIT_POWER_MORE_PAGE}?id={page_id}")))
         return readings
+
+    async def fetch_delivery_box(self) -> DeliveryBox | None:
+        """Find the delivery box on the device pages. Return None when AiSEG2 has none."""
+        root = await self._get(DEVICE_PAGE)
+        if (box := _parse_delivery_box(root)) is not None:
+            return box
+        # 2ページ目以降は、画面と同じく page と old_page を付けて読む
+        scripts = root.xpath('//script[contains(text(), "window.onload")]/text()')
+        match = _DEVICE_INIT.search(scripts[0]) if scripts else None
+        pages = ceil(int(match.group(1)) / DEVICES_PER_PAGE) if match else 1
+        for page in range(2, pages + 1):
+            root = await self._get(f"{DEVICE_PAGE}?page={page}&old_page={page - 1}&request_by_form=1")
+            if (box := _parse_delivery_box(root)) is not None:
+                return box
+        return None
+
+    async def fetch_last_arrival(self, history_path: str) -> datetime | None:
+        """Fetch the time the latest parcel arrived, from the delivery box's arrival history."""
+        return parse_last_arrival(await self._get(history_path))

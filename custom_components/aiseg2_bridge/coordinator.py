@@ -6,15 +6,16 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
-from .api import AiSeg2AuthError, AiSeg2Client, AiSeg2Error, Circuit, PowerFlow, match_circuit_power
+from .api import AiSeg2AuthError, AiSeg2Client, AiSeg2Error, Circuit, DeliveryBox, PowerFlow, match_circuit_power
 from .const import (
     CONF_POWER_SCAN_INTERVAL,
     CONF_SCAN_INTERVAL,
@@ -29,6 +30,8 @@ TOTAL_ATTEMPTS = 3
 CIRCUIT_ATTEMPTS = 2
 POWER_ATTEMPTS = 2
 RETRY_DELAY = 2.0
+# 着荷履歴は、荷物の有無が変わったとき以外はこの間隔でだけ読み直す
+ARRIVAL_HISTORY_INTERVAL = timedelta(minutes=5)
 
 type AiSeg2ConfigEntry = ConfigEntry[AiSeg2RuntimeData]
 
@@ -156,8 +159,74 @@ class AiSeg2PowerCoordinator(DataUpdateCoordinator[AiSeg2PowerData]):
 
 
 @dataclass
+class AiSeg2DeliveryBoxData:
+    """The delivery box: whether a parcel is in it, and when the latest one arrived."""
+
+    occupied: bool | None
+    last_arrival: datetime | None
+
+
+class AiSeg2DeliveryBoxCoordinator(DataUpdateCoordinator[AiSeg2DeliveryBoxData]):
+    """Polls the delivery box on AiSEG2's device page, as often as the power now.
+
+    Only created when AiSEG2 shows a delivery box. A failure here affects only the delivery box entities.
+    """
+
+    config_entry: AiSeg2ConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} delivery box",
+            update_interval=timedelta(seconds=entry.options.get(CONF_POWER_SCAN_INTERVAL, DEFAULT_POWER_SCAN_INTERVAL)),
+        )
+        self.client = client
+        self.retry_delay = RETRY_DELAY
+        self._history_read_at: datetime | None = None
+        self._unknown_statuses: set[str] = set()
+
+    async def _async_update_data(self) -> AiSeg2DeliveryBoxData:
+        try:
+            box: DeliveryBox | None = await _with_retry(
+                self.client.fetch_delivery_box, POWER_ATTEMPTS, self.retry_delay
+            )
+        except AiSeg2AuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except AiSeg2Error as err:
+            raise UpdateFailed(str(err)) from err
+        if box is None:
+            raise UpdateFailed("The delivery box is no longer shown on AiSEG2")
+        if box.occupied is None and box.status not in self._unknown_statuses:
+            # 知らない表示は、報告してもらえるように一度だけ出す
+            self._unknown_statuses.add(box.status)
+            _LOGGER.warning("Unknown delivery box status on AiSEG2: %r", box.status)
+
+        previous = self.data
+        last_arrival = previous.last_arrival if previous else None
+        now = dt_util.utcnow()
+        changed = previous is None or previous.occupied != box.occupied
+        due = self._history_read_at is None or now - self._history_read_at >= ARRIVAL_HISTORY_INTERVAL
+        if box.history_path and (changed or due):
+            try:
+                last_arrival = await self.client.fetch_last_arrival(box.history_path)
+                self._history_read_at = now
+            except AiSeg2AuthError as err:
+                raise ConfigEntryAuthFailed(str(err)) from err
+            except AiSeg2Error as err:
+                # 着荷時刻が読めなくても、荷物の有無は使えるようにする。履歴は次の更新で読み直す
+                _LOGGER.debug("Could not read the arrival history: %s", err)
+                self._history_read_at = None
+        return AiSeg2DeliveryBoxData(occupied=box.occupied, last_arrival=last_arrival)
+
+
+@dataclass
 class AiSeg2RuntimeData:
     """The coordinators of one AiSEG2."""
 
     energy: AiSeg2Coordinator
     power: AiSeg2PowerCoordinator
+    # 宅配ボックスがない AiSEG2 では None
+    delivery_box: AiSeg2DeliveryBoxCoordinator | None = None
