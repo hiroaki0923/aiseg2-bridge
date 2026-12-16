@@ -11,7 +11,7 @@ DEFAULT_USER = "aiseg"
 DEFAULT_SCAN_INTERVAL = 300  # seconds
 MIN_SCAN_INTERVAL = 30
 MAX_SCAN_INTERVAL = 3600
-# 今の電力。1回に5リクエスト (家全体の JSON と、回路ごとのページ4枚) ほど読む
+# 今の電力と宅配ボックス。今の電力は1回に5リクエスト (家全体の JSON と、回路ごとのページ4枚) ほど読む
 DEFAULT_POWER_SCAN_INTERVAL = 30  # seconds
 MIN_POWER_SCAN_INTERVAL = 10
 MAX_POWER_SCAN_INTERVAL = 3600

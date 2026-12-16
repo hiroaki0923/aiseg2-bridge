@@ -30,6 +30,8 @@ NONCE = "dGVzdG5vbmNl"
 POWER_FLOW_PATH = "/data/electricflow/111/update"
 CIRCUIT_POWER_PAGE = "/page/electricflow/1112"
 CIRCUIT_POWER_MORE_PAGE = "/page/electricflow/1113"
+DEVICE_PAGE = "/page/devices/device/32"
+ARRIVAL_HISTORY_PAGE = "/page/devices/device/32e"
 
 TOTAL_PAGES = {
     "/page/graph/52111": "total_use_kwh",
@@ -72,6 +74,47 @@ def power_page(readings: list[tuple[str, str]], page_count: int) -> str:
     return f'<html><body><div id="tab-area">{tabs}</div><div id="main">{stages}</div></body></html>'
 
 
+def device_page(panels: list[str], total: int, page: int) -> str:
+    """Return the device page: 4 panels per page, and init() with the total number of panels."""
+    body = "".join(f'<div id="panel_{n}" class="panel">{panel}</div>' for n, panel in enumerate(panels, 1))
+    script = f"window.onload = init({total}, {page}, {max(page - 1, 1)}, 12345, []);"
+    return f'<html><head><script>{script}</script></head><body><div id="main">{body}</div></body></html>'
+
+
+def other_device_panel(n: int) -> str:
+    return (
+        f'<div id="aircon"></div><div class="kiki_title"> エアコン{n}</div>'
+        '<div class="kiki_val"><div><span>停止中</span></div></div>'
+    )
+
+
+def delivery_box_panel(status: str) -> str:
+    """The delivery box panel as AiSEG2 renders it. The history link carries the box's IDs (made up here)."""
+    return (
+        '<div id="deliverybox"></div><div class="icon on"><div class="icon_img icon_img_takuhai">&nbsp;</div></div>'
+        '<div class="kiki_title"> 宅配ボックス</div>'
+        f'<div class="kiki_val"><div><span class="color_gray">{status}</span></div></div>'
+        '<div class="battery_val"></div>'
+        '<div class="kiki_button"><div class="button w154 h46"><div class="button_text">着荷履歴</div>'
+        '<a href="32e?page=1&nodeId=100&eoj=0x002901&devType=0x12&nodeIdentNum=0xfe0000000000" class="hit">&nbsp;</a>'
+        "</div></div>"
+    )
+
+
+def arrival_history_page(arrivals: list[str]) -> str:
+    """The arrival history: numbers and times in two columns, 1-5 on the left and 6-10 on the right."""
+    cells = [(n + 1, arrivals[n] if n < len(arrivals) else "") for n in range(10)]
+    rows = "".join(
+        f'<tr id="row{i + 1}"><th><span>{left[0]}</span></th><td class="border2px"><span>{left[1]}</span></td>'
+        f"<th><span>{right[0]}</span></th><td><span>{right[1]}</span></td></tr>"
+        for i, (left, right) in enumerate(zip(cells[:5], cells[5:], strict=True))
+    )
+    return (
+        '<html><body><table class="table_object"><tr class="table_title"><th><span>番号</span></th>'
+        f"<th><span>日時</span></th><th><span>番号</span></th><th><span>日時</span></th></tr>{rows}</table></body></html>"
+    )
+
+
 @dataclass
 class FakeAiSeg2:
     """State of the fake device. Tests change it to simulate failures."""
@@ -87,6 +130,12 @@ class FakeAiSeg2:
     # 回路ごとの今の電力のページに並ぶ (名前の HTML, 値)。長い名前は <br /> で折り返され、使っていない回路は値が空
     circuit_power: list[tuple[str, str]] = field(default_factory=lambda: [("回路<br />A", " 120W"), ("回路B", "")])
     power_page_size: int = 10
+    # 宅配ボックスの表示 ("荷物なし" など)。None なら宅配ボックスはない
+    delivery_box: str | None = None
+    # 機器のページで宅配ボックスより前に並ぶ機器の数。4台ずつのページに分かれる
+    other_devices: int = 3
+    # 着荷履歴の日時 (新しい順)
+    arrivals: list[str] = field(default_factory=list)
     username: str = "aiseg"
     password: str = "secret"
     # パス → 返すステータスコード / 例外
@@ -127,6 +176,19 @@ class FakeAiSeg2:
             if not 1 <= number <= len(pages):
                 return httpx.Response(302, headers={"Location": "/page/top"})
             return httpx.Response(200, text=power_page(pages[number - 1], len(pages)))
+        if path == DEVICE_PAGE:
+            panels = [other_device_panel(n) for n in range(1, self.other_devices + 1)]
+            if self.delivery_box is not None:
+                panels.append(delivery_box_panel(self.delivery_box))
+            if "page" in request.url.params and request.url.params.get("request_by_form") != "1":
+                return httpx.Response(400)
+            page = int(request.url.params.get("page", "1"))
+            shown = panels[(page - 1) * 4 : page * 4]
+            return httpx.Response(200, text=device_page(shown, len(panels), page))
+        if path == ARRIVAL_HISTORY_PAGE:
+            if "nodeIdentNum" not in request.url.params:
+                return httpx.Response(400)
+            return httpx.Response(200, text=arrival_history_page(self.arrivals))
         return httpx.Response(404)
 
     def _authorized(self, request: httpx.Request) -> bool:

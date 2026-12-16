@@ -36,4 +36,16 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: AiSeg2C
         "circuit_ids": [circuit.id for circuit in energy.circuits],
         "energy": _status(energy, host),
         "power": _status(entry.runtime_data.power, host),
+        "delivery_box": _delivery_box_status(entry, host),
     }
+
+
+def _delivery_box_status(entry: AiSeg2ConfigEntry, host: str) -> dict[str, Any] | None:
+    coordinator = entry.runtime_data.delivery_box
+    if coordinator is None:
+        return None
+    status = _status(coordinator, host)
+    # 着荷時刻は家の生活がわかるので、値があるかだけを出す
+    data = coordinator.data
+    status["data"] = {"occupied": data.occupied, "has_last_arrival": data.last_arrival is not None} if data else None
+    return status
