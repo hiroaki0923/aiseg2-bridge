@@ -1,7 +1,7 @@
 {
   "domain": "aiseg2_bridge",
   "name": "AiSEG2 Bridge",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "documentation": "https://github.com/hiroaki0923/aiseg2-bridge",
   "issue_tracker": "https://github.com/hiroaki0923/aiseg2-bridge/issues",
   "requirements": ["lxml>=5.2.0"],

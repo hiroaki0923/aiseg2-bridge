@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import partial
 
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +22,7 @@ from .const import (
     DEFAULT_POWER_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    JST,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,6 +88,8 @@ class AiSeg2Coordinator(DataUpdateCoordinator[AiSeg2Data]):
         self.client = client
         self.circuits: list[Circuit] = []
         self.retry_delay = RETRY_DELAY
+        # 前回の値が日本時間の何日のものか。同じ日のうちは、回路の値は減らない
+        self._day: date | None = None
 
     async def _async_setup(self) -> None:
         """Read the circuit list once, before the first update."""
@@ -108,7 +111,16 @@ class AiSeg2Coordinator(DataUpdateCoordinator[AiSeg2Data]):
             raise UpdateFailed(str(err)) from err
 
         data = AiSeg2Data(totals=totals)
+        today = dt_util.now(JST).date()
+        listed = await self._fetch_listed(today)
+        previous = self.data.circuits if self.data is not None and self._day == today else {}
         for circuit in self.circuits:
+            value = listed.get(circuit.id)
+            # 一覧の値が読めて、今日の前の値より小さくなければそれを使う。小さくなった値が統計に入ると
+            # 落ち込みに見えるので、その回路と一覧にない回路は、1回路ずつのページで読む
+            if value is not None and value >= previous.get(circuit.id, 0.0):
+                data.circuits[circuit.id] = value
+                continue
             try:
                 data.circuits[circuit.id] = await _with_retry(
                     partial(self.client.fetch_circuit_kwh, circuit.id), CIRCUIT_ATTEMPTS, self.retry_delay
@@ -117,7 +129,20 @@ class AiSeg2Coordinator(DataUpdateCoordinator[AiSeg2Data]):
                 raise ConfigEntryAuthFailed(str(err)) from err
             except AiSeg2Error as err:
                 _LOGGER.warning("Skipping circuit %s (%s) this time: %s", circuit.id, circuit.name, err)
+        self._day = today
         return data
+
+    async def _fetch_listed(self, day: date) -> dict[str, float | None]:
+        """Read the circuits from the list pages, 10 per page. On failure every circuit is read from its own page."""
+        if not self.circuits:
+            return {}
+        try:
+            return await _with_retry(partial(self.client.fetch_circuits_kwh, day), CIRCUIT_ATTEMPTS, self.retry_delay)
+        except AiSeg2AuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except AiSeg2Error as err:
+            _LOGGER.debug("Could not read the circuit list pages, reading each circuit instead: %s", err)
+            return {}
 
 
 class AiSeg2PowerCoordinator(DataUpdateCoordinator[AiSeg2PowerData]):
@@ -167,15 +192,15 @@ class AiSeg2DeliveryBoxData:
 
 
 class AiSeg2DeliveryBoxCoordinator(DataUpdateCoordinator[AiSeg2DeliveryBoxData]):
-    """Polls the delivery box on AiSEG2's device page, as often as the power now.
+    """Polls the delivery box on AiSEG2's device page, as often as the power now, reading only the page it is on.
 
     Only created when AiSEG2 shows a delivery box. A failure here affects only the delivery box entities.
     """
 
     config_entry: AiSeg2ConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client) -> None:
-        """Initialize the coordinator."""
+    def __init__(self, hass: HomeAssistant, entry: AiSeg2ConfigEntry, client: AiSeg2Client, page: int = 1) -> None:
+        """Initialize the coordinator with the device page where the box was found."""
         super().__init__(
             hass,
             _LOGGER,
@@ -187,11 +212,12 @@ class AiSeg2DeliveryBoxCoordinator(DataUpdateCoordinator[AiSeg2DeliveryBoxData])
         self.retry_delay = RETRY_DELAY
         self._history_read_at: datetime | None = None
         self._unknown_statuses: set[str] = set()
+        self._page = page
 
     async def _async_update_data(self) -> AiSeg2DeliveryBoxData:
         try:
             box: DeliveryBox | None = await _with_retry(
-                self.client.fetch_delivery_box, POWER_ATTEMPTS, self.retry_delay
+                partial(self.client.fetch_delivery_box, self._page), POWER_ATTEMPTS, self.retry_delay
             )
         except AiSeg2AuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -199,6 +225,7 @@ class AiSeg2DeliveryBoxCoordinator(DataUpdateCoordinator[AiSeg2DeliveryBoxData])
             raise UpdateFailed(str(err)) from err
         if box is None:
             raise UpdateFailed("The delivery box is no longer shown on AiSEG2")
+        self._page = box.page
         if box.occupied is None and box.status not in self._unknown_statuses:
             # 知らない表示は、報告してもらえるように一度だけ出す
             self._unknown_statuses.add(box.status)

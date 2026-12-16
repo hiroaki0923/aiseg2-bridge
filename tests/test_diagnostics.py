@@ -30,7 +30,7 @@ async def test_diagnostics(hass: HomeAssistant, aiseg2: FakeAiSeg2, config_entry
     assert diagnostics["energy"]["update_interval_seconds"] == 300
     assert diagnostics["energy"]["data"]["totals"]["buy_kwh"] == 7.25
     assert diagnostics["energy"]["data"]["circuits"] == {"8": 1.5, "9": 0.25}
-    assert diagnostics["power"]["update_interval_seconds"] == 30
+    assert diagnostics["power"]["update_interval_seconds"] == 60
     assert diagnostics["power"]["data"] == {"flow": {"use_kw": 1.2, "gen_kw": 0.5}, "circuits": {"8": 120.0, "9": 0.0}}
     # 報告に貼られても家の情報が出ない
     text = json.dumps(diagnostics, ensure_ascii=False)

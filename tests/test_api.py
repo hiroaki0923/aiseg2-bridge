@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import httpx
 import pytest
 
@@ -17,6 +19,7 @@ from custom_components.aiseg2_bridge.api import (
     parse_kw,
     parse_kwh,
     parse_last_arrival,
+    parse_listed_kwh,
     parse_occupied,
     parse_watts,
 )
@@ -68,6 +71,53 @@ async def test_fetch_circuit_catalog(client: AiSeg2Client) -> None:
 
 async def test_fetch_circuit_kwh(client: AiSeg2Client) -> None:
     assert await client.fetch_circuit_kwh("9") == 0.25
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (" 0.007kWh", 0.007),
+        ("12.5kWh", 12.5),
+        ("1,234.5kWh", 1234.5),
+        ("１２．５ｋＷｈ", 12.5),
+        # 使っていない回路は空欄。1回路ずつのページでは 0.000 と出る
+        ("", 0.0),
+        ("  ", 0.0),
+    ],
+)
+def test_parse_listed_kwh(text: str, expected: float) -> None:
+    assert parse_listed_kwh(text) == expected
+
+
+@pytest.mark.parametrize("text", ["-", "---kWh", "12W", "abc"])
+def test_parse_listed_kwh_unknown(text: str) -> None:
+    assert parse_listed_kwh(text) is None
+
+
+async def test_fetch_circuits_kwh_reads_every_page(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    """The circuit list shows 10 circuits per page, so 23 circuits take 3 requests instead of 23."""
+    aiseg2.circuits = {str(n): f"回路{n}" for n in range(1, 24)}
+    aiseg2.circuit_kwh = {str(n): f"{n}.5" for n in range(1, 24)}
+
+    values = await client.fetch_circuits_kwh(date(2026, 1, 9))
+
+    assert values == {str(n): n + 0.5 for n in range(1, 24)}
+    assert len(aiseg2.requests) == 3
+    assert all(path.startswith("/page/graph/583?data=") for path in aiseg2.requests)
+    assert aiseg2.listed_days == ["2026/01/09"] * 3
+
+
+async def test_fetch_circuits_kwh_unused_and_unreadable(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    aiseg2.listed_kwh = {"8": "", "9": "-"}
+
+    assert await client.fetch_circuits_kwh(date(2026, 1, 9)) == {"8": 0.0, "9": None}
+
+
+async def test_fetch_circuits_kwh_without_circuits(client: AiSeg2Client, aiseg2: FakeAiSeg2) -> None:
+    aiseg2.listed_kwh = {}
+
+    with pytest.raises(AiSeg2ParseError):
+        await client.fetch_circuits_kwh(date(2026, 1, 9))
 
 
 async def test_wrong_password(aiseg2: FakeAiSeg2) -> None:

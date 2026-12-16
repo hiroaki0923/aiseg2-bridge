@@ -13,7 +13,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from .conftest import CIRCUIT_POWER_MORE_PAGE, HOST, POWER_FLOW_PATH, FakeAiSeg2
 
-POWER_INTERVAL = timedelta(seconds=30)
+POWER_INTERVAL = timedelta(seconds=60)
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
