@@ -43,7 +43,8 @@
       "init": {
         "title": "オプション",
         "data": {
-          "scan_interval": "更新間隔（秒, 30〜3600）"
+          "scan_interval": "電力量の更新間隔（秒, 30〜3600）",
+          "power_scan_interval": "現在の電力の更新間隔（秒, 10〜3600）"
         }
       }
     }
@@ -61,6 +62,15 @@
       },
       "gen": {
         "name": "本日の発電量"
+      },
+      "use_kw": {
+        "name": "現在の使用電力"
+      },
+      "gen_kw": {
+        "name": "現在の発電電力"
+      },
+      "circuit_power": {
+        "name": "{circuit} 現在の電力"
       }
     }
   }

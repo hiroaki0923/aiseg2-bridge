@@ -7,6 +7,8 @@ import hashlib
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs
 from urllib.request import parse_http_list, parse_keqv_list
 
 import httpx
@@ -24,6 +26,10 @@ ENTRY_DATA = {CONF_HOST: HOST, CONF_USERNAME: "aiseg", CONF_PASSWORD: "secret"}
 
 REALM = "AiSEG2"
 NONCE = "dGVzdG5vbmNl"
+
+POWER_FLOW_PATH = "/data/electricflow/111/update"
+CIRCUIT_POWER_PAGE = "/page/electricflow/1112"
+CIRCUIT_POWER_MORE_PAGE = "/page/electricflow/1113"
 
 TOTAL_PAGES = {
     "/page/graph/52111": "total_use_kwh",
@@ -51,6 +57,21 @@ def catalog_page(circuits: dict[str, str]) -> str:
     return f'<html><head><script type="text/javascript">window.onload = init({payload});</script></head></html>'
 
 
+def power_page(readings: list[tuple[str, str]], page_count: int) -> str:
+    """Return a circuit power page like AiSEG2's: one stage per circuit and tabs linking to the other pages."""
+    tabs = '<div class="tab-desc-1 button hit" href="/page/electricflow/1112?track="></div>'
+    tabs += "".join(
+        f'<div class="tab-desc-{n} button hit" href="/page/electricflow/1113?id={n}&track="></div>'
+        for n in range(2, page_count + 1)
+    )
+    stages = "".join(
+        f'<div id="stage_{i}" class="column c-{i}"><div class="c_bar"></div><div class="c_value">{value}</div>'
+        f'<div class="c_device">{name}</div><div class="c_bar_connect"></div></div>'
+        for i, (name, value) in enumerate(readings, 1)
+    )
+    return f'<html><body><div id="tab-area">{tabs}</div><div id="main">{stages}</div></body></html>'
+
+
 @dataclass
 class FakeAiSeg2:
     """State of the fake device. Tests change it to simulate failures."""
@@ -60,6 +81,12 @@ class FakeAiSeg2:
     )
     circuits: dict[str, str] = field(default_factory=lambda: {"8": "回路A", "9": "回路B"})
     circuit_kwh: dict[str, str] = field(default_factory=lambda: {"8": "1.5", "9": "0.25"})
+    power_flow: dict[str, Any] = field(
+        default_factory=lambda: {"g_capacity": "0.5", "u_capacity": "1.2", "lo_buy_sell": 0, "measReg": 1}
+    )
+    # 回路ごとの今の電力のページに並ぶ (名前の HTML, 値)。長い名前は <br /> で折り返され、使っていない回路は値が空
+    circuit_power: list[tuple[str, str]] = field(default_factory=lambda: [("回路<br />A", " 120W"), ("回路B", "")])
+    power_page_size: int = 10
     username: str = "aiseg"
     password: str = "secret"
     # パス → 返すステータスコード / 例外
@@ -77,7 +104,7 @@ class FakeAiSeg2:
         if not self._authorized(request):
             challenge = f'Digest realm="{REALM}", nonce="{NONCE}", qop="auth", algorithm=MD5'
             return httpx.Response(401, headers={"WWW-Authenticate": challenge})
-        self.requests.append(path)
+        self.requests.append(path if not request.url.query else f"{path}?{request.url.query.decode()}")
         if path in TOTAL_PAGES:
             value = self.totals.get(TOTAL_PAGES[path])
             return httpx.Response(200, text=kwh_page(value) if value is not None else "<html></html>")
@@ -87,6 +114,19 @@ class FakeAiSeg2:
             cid = json.loads(base64.b64decode(request.url.params["data"]))["circuitid"]
             value = self.circuit_kwh.get(cid)
             return httpx.Response(200, text=kwh_page(value) if value is not None else "<html></html>")
+        if path == POWER_FLOW_PATH and request.method == "POST":
+            # AiSEG2 の画面と同じく、フォームの data に JSON を入れて送ってくること
+            form = parse_qs(request.content.decode())
+            if json.loads(form["data"][0]) != {} or request.headers.get("X-Requested-With") != "XMLHttpRequest":
+                return httpx.Response(400)
+            return httpx.Response(200, json=self.power_flow)
+        if path in (CIRCUIT_POWER_PAGE, CIRCUIT_POWER_MORE_PAGE):
+            size = self.power_page_size
+            pages = [self.circuit_power[i : i + size] for i in range(0, len(self.circuit_power), size)] or [[]]
+            number = int(request.url.params.get("id", "1")) if path == CIRCUIT_POWER_MORE_PAGE else 1
+            if not 1 <= number <= len(pages):
+                return httpx.Response(302, headers={"Location": "/page/top"})
+            return httpx.Response(200, text=power_page(pages[number - 1], len(pages)))
         return httpx.Response(404)
 
     def _authorized(self, request: httpx.Request) -> bool:

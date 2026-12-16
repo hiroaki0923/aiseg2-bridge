@@ -43,7 +43,8 @@
       "init": {
         "title": "Options",
         "data": {
-          "scan_interval": "Update interval (sec, 30–3600)"
+          "scan_interval": "Energy update interval (sec, 30–3600)",
+          "power_scan_interval": "Power update interval (sec, 10–3600)"
         }
       }
     }
@@ -61,6 +62,15 @@
       },
       "gen": {
         "name": "Generated Energy Today"
+      },
+      "use_kw": {
+        "name": "Power Usage Now"
+      },
+      "gen_kw": {
+        "name": "Power Generation Now"
+      },
+      "circuit_power": {
+        "name": "{circuit} Power Now"
       }
     }
   }

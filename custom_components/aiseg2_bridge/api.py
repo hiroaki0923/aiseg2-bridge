@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
+import unicodedata
+from collections import defaultdict
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from lxml import html
@@ -19,10 +23,20 @@ TOTAL_PAGES: dict[str, str] = {
 }
 CIRCUIT_CATALOG_PAGE = "/page/setting/installation/734"
 CIRCUIT_PAGE = "/page/graph/584"
+# 今の電力。トップの「現在の電気」が5秒ごとに呼んでいる JSON
+POWER_FLOW_PATH = "/data/electricflow/111/update"
+# 回路ごとの今の電力。使用量の多い順に10回路ずつ並ぶ HTML で、続きのページへのリンクが付いている
+CIRCUIT_POWER_PAGE = "/page/electricflow/1112"
+CIRCUIT_POWER_MORE_PAGE = "/page/electricflow/1113"
+_MORE_PAGE_ID = re.compile(r"/page/electricflow/1113\?id=([0-9]+)")
 
 USER_AGENT = "aiseg2/ha-integration"
 
+# AiSEG2 のページは UTF-8 (HTTP ヘッダー、XML 宣言、meta のどれもそう言っている)。
+# 宣言のないページでも名前が化けないよう固定する
+_HTML_PARSER = html.HTMLParser(encoding="utf-8")
 _NUM = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_WATTS = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(k?)W", re.IGNORECASE)
 # 1日で 999 MWh を超える値は読み取りの誤りとみなす
 _MAX_DAILY_KWH = 999_999
 # 全角の英数字・記号 (U+FF01–U+FF5E) と全角スペースを半角にする。丸数字やカタカナはそのまま残す
@@ -53,6 +67,22 @@ class Circuit:
     name: str
 
 
+@dataclass(frozen=True)
+class PowerFlow:
+    """Power now in kW, for the whole house. None when AiSEG2 shows no value."""
+
+    use_kw: float | None
+    gen_kw: float | None
+
+
+@dataclass(frozen=True)
+class CircuitPower:
+    """Power now of one circuit, as shown on the power pages: by name, without the circuit ID."""
+
+    name: str
+    watts: float | None
+
+
 def to_halfwidth(text: str) -> str:
     """Convert full-width ASCII such as "Ｗ．Ｉ．Ｃ（2）" to "W.I.C(2)", keeping other characters."""
     return text.translate(_FULLWIDTH_TO_ASCII)
@@ -68,6 +98,69 @@ def parse_kwh(text: str) -> float:
     if value > _MAX_DAILY_KWH:
         raise AiSeg2ParseError(f"Implausible energy value {value} from {text!r}")
     return value
+
+
+def parse_kw(value: Any) -> float | None:
+    """Parse a power value from the JSON, such as "0.4". AiSEG2 sends "-" or "" when it has none."""
+    if value is None:
+        return None
+    text = to_halfwidth(str(value)).strip()
+    if text in ("", "-"):
+        return None
+    try:
+        return float(text)
+    except ValueError as err:
+        raise AiSeg2ParseError(f"Unexpected power value {value!r}") from err
+
+
+def parse_watts(text: str) -> float | None:
+    """Parse a circuit's power such as " 120W" or "1.2kW".
+
+    AiSEG2 leaves the value empty for a circuit that is not using power, so empty is 0 W.
+    Anything else that is not a power value is None.
+    """
+    normalized = to_halfwidth(text).replace(",", "").strip()
+    if not normalized:
+        return 0.0
+    match = _WATTS.fullmatch(normalized)
+    if match is None:
+        return None
+    value = float(match.group(1))
+    return value * 1000 if match.group(2) else value
+
+
+def circuit_match_key(name: str) -> str:
+    """Normalize a circuit name, so the names on the power pages match those in the circuit list."""
+    return re.sub(r"[\s・]", "", unicodedata.normalize("NFKC", name))
+
+
+def match_circuit_power(circuits: list[Circuit], readings: list[CircuitPower]) -> dict[str, float | None]:
+    """Give each circuit its power now, matched by name, since the power pages have no circuit IDs.
+
+    Circuits with the same name (spare circuits, for example) can only be told apart
+    when all of them show the same value. Otherwise, and for circuits missing from the pages, the value is None.
+    """
+    by_name: dict[str, list[float | None]] = defaultdict(list)
+    for reading in readings:
+        by_name[circuit_match_key(reading.name)].append(reading.watts)
+    result: dict[str, float | None] = {}
+    for circuit in circuits:
+        values = by_name.get(circuit_match_key(circuit.name), [])
+        result[circuit.id] = values[0] if values and len(set(values)) == 1 else None
+    return result
+
+
+def _parse_circuit_power_page(root: html.HtmlElement) -> list[CircuitPower]:
+    readings = []
+    for stage in root.xpath('//div[starts-with(@id, "stage_")]'):
+        names = stage.xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " c_device ")]')
+        values = stage.xpath('.//div[contains(concat(" ", normalize-space(@class), " "), " c_value ")]')
+        if names and values:
+            # 長い名前は <br /> で折り返されている。text_content() はそれをつないで返す
+            readings.append(
+                CircuitPower(name=names[0].text_content().strip(), watts=parse_watts(values[0].text_content()))
+            )
+    return readings
 
 
 class AiSeg2Client:
@@ -86,15 +179,21 @@ class AiSeg2Client:
         self._base_url = f"http://{host}"
         self._auth = httpx.DigestAuth(username, password)
         self._timeout = timeout
+        # 電力量と今の電力は別々に更新されるが、AiSEG2 には一度に1つずつしか問い合わせない
+        self._lock = asyncio.Lock()
 
-    async def _get(self, path: str) -> html.HtmlElement:
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = {"User-Agent": USER_AGENT, **kwargs.pop("headers", {})}
         try:
-            response = await self._session.get(
-                f"{self._base_url}{path}",
-                auth=self._auth,
-                timeout=self._timeout,
-                headers={"User-Agent": USER_AGENT},
-            )
+            async with self._lock:
+                response = await self._session.request(
+                    method,
+                    f"{self._base_url}{path}",
+                    auth=self._auth,
+                    timeout=self._timeout,
+                    headers=headers,
+                    **kwargs,
+                )
         except httpx.TimeoutException as err:
             raise AiSeg2ConnectionError(f"Timeout reading {path}") from err
         except httpx.HTTPError as err:
@@ -103,7 +202,34 @@ class AiSeg2Client:
             raise AiSeg2AuthError("Authentication failed")
         if not response.is_success:
             raise AiSeg2ConnectionError(f"HTTP {response.status_code} from {path}")
-        return html.fromstring(response.content)
+        return response
+
+    async def _get(self, path: str) -> html.HtmlElement:
+        response = await self._request("GET", path)
+        return html.fromstring(response.content, parser=_HTML_PARSER)
+
+    async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send a request the way AiSEG2's own pages do: a form with the JSON in "data"."""
+        response = await self._request(
+            "POST",
+            path,
+            data={"data": json.dumps(payload)},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        try:
+            data = response.json()
+        except ValueError as err:
+            raise AiSeg2ParseError(f"{path} did not return JSON") from err
+        if not isinstance(data, dict):
+            raise AiSeg2ParseError(f"{path} returned {type(data).__name__}, not an object")
+        # 別の画面が AiSEG2 を使っているときは、値の代わりに移動先が返る
+        try:
+            busy = int(data.get("conflict") or 0) > 0
+        except (TypeError, ValueError):
+            busy = False
+        if busy:
+            raise AiSeg2ConnectionError(f"AiSEG2 is busy and did not answer {path}")
+        return data
 
     async def _get_kwh(self, path: str) -> float:
         root = await self._get(path)
@@ -144,3 +270,21 @@ class AiSeg2Client:
         """Fetch today's consumption (kWh) of one circuit."""
         query = base64.b64encode(json.dumps({"circuitid": str(circuit_id)}).encode()).decode()
         return await self._get_kwh(f"{CIRCUIT_PAGE}?data={query}")
+
+    async def fetch_power_flow(self) -> PowerFlow:
+        """Fetch the power now (kW) of the whole house: usage and generation."""
+        data = await self._post_json(POWER_FLOW_PATH, {})
+        if "u_capacity" not in data and "g_capacity" not in data:
+            raise AiSeg2ParseError(f"No power values in {POWER_FLOW_PATH}")
+        return PowerFlow(use_kw=parse_kw(data.get("u_capacity")), gen_kw=parse_kw(data.get("g_capacity")))
+
+    async def fetch_circuit_power(self) -> list[CircuitPower]:
+        """Fetch the power now (W) of every circuit, following the links to the further pages."""
+        root = await self._get(CIRCUIT_POWER_PAGE)
+        readings = _parse_circuit_power_page(root)
+        if not readings:
+            raise AiSeg2ParseError(f"No circuits in {CIRCUIT_POWER_PAGE}")
+        page_ids = sorted({int(m.group(1)) for href in root.xpath("//@href") if (m := _MORE_PAGE_ID.search(href))})
+        for page_id in page_ids:
+            readings.extend(_parse_circuit_power_page(await self._get(f"{CIRCUIT_POWER_MORE_PAGE}?id={page_id}")))
+        return readings
